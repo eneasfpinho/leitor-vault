@@ -679,15 +679,103 @@ async function hydrate(root, depth) {
   }
 }
 
+/* ---------- Visualizador de anexos: abre dentro do app, sem baixar o arquivo ---------- */
+const PDF = /\.pdf$/i;
+const TXT = /\.(txt|csv|tsv|json|xml|log|ini|ya?ml|js|css|ahk|py|sql|canvas)$/i;
+let pdfjsP = null;
+function loadPdfJs() {
+  return pdfjsP || (pdfjsP = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = 'pdf.min.js';
+    s.onload = () => { pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js'; res(pdfjsLib); };
+    s.onerror = () => { pdfjsP = null; rej(new Error('o leitor de PDF não carregou')); };
+    document.head.appendChild(s);
+  }));
+}
+async function attBlob(id) {
+  if (OFF.have[id] != null) { const b = await idb.get(id, 'att').catch(() => null); if (b) return b; }
+  const L = await itemLinks(id);
+  const r = await fetch(L.dl);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.blob();
+}
+let VW = null;
+function closeViewer(fromPop) {
+  if (!VW) return;
+  const v = VW; VW = null;
+  v.cleanup.forEach(f => { try { f(); } catch { } });
+  v.el.remove(); document.body.classList.remove('vw-on');
+  if (!fromPop && history.state && history.state.vw) history.back();
+}
+window.addEventListener('popstate', () => { if (VW) closeViewer(true); });
+function openViewer(name) {
+  closeViewer();
+  const el = document.createElement('div'); el.id = 'viewer';
+  el.innerHTML = `<div class="vw-bar"><button class="ico vw-x" aria-label="Fechar">✕</button><div class="vw-t">${esc(name)}</div></div><div class="vw-body"><p class="vw-msg">Abrindo…</p></div>`;
+  document.body.appendChild(el); document.body.classList.add('vw-on');
+  const v = VW = { el, cleanup: [] };
+  history.pushState({ vw: 1 }, '', location.href);
+  el.querySelector('.vw-x').onclick = () => closeViewer();
+  return { body: el.querySelector('.vw-body'), v };
+}
+async function showPdf(body, blob, v) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+  v.cleanup.push(() => doc.destroy());
+  if (VW !== v) return;
+  body.replaceChildren(); body.classList.add('vw-pdf');
+  const W = Math.max(200, body.clientWidth - 16), dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const vp1 = (await doc.getPage(1)).getViewport({ scale: 1 });
+  const cs = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const c = document.createElement('canvas'); c.className = 'vw-page'; c.dataset.p = i;
+    c.style.width = W + 'px'; c.style.height = Math.round(W * vp1.height / vp1.width) + 'px';
+    body.appendChild(c); cs.push(c);
+  }
+  const io = new IntersectionObserver(ents => ents.forEach(async en => {
+    const c = en.target;
+    if (!en.isIntersecting || c.dataset.done) return;
+    c.dataset.done = '1';
+    try {
+      const pg = await doc.getPage(+c.dataset.p);
+      const vp = pg.getViewport({ scale: W / pg.getViewport({ scale: 1 }).width * dpr });
+      c.width = vp.width; c.height = vp.height; c.style.height = Math.round(vp.height / dpr) + 'px';
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    } catch (e) { if (VW === v) console.warn('página do PDF', e); }
+  }), { root: body, rootMargin: '800px 0px' });
+  cs.forEach(c => io.observe(c)); v.cleanup.push(() => io.disconnect());
+}
+function downloadAttachment(id, name, b) {
+  const u = URL.createObjectURL(b), a = document.createElement('a');
+  a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 120000);
+}
 async function openAttachment(id) {
   const name = (IX.items.get(id) || {}).n || '';
-  if (OFF.have[id] != null) {
-    const b = await idb.get(id, 'att').catch(() => null);
-    if (b) {
-      const u = URL.createObjectURL(b), a = document.createElement('a');
-      a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(u), 120000); return;
+  const media = AUD.test(name) || VID.test(name);
+  if (IMG.test(name) || PDF.test(name) || TXT.test(name) || media) {
+    const { body, v } = openViewer(name);
+    try {
+      let src = null, blob = null;
+      if (media && OFF.have[id] == null) src = (await itemLinks(id)).dl; // vídeo e áudio tocam direto do OneDrive
+      else blob = IMG.test(name) ? await blobDoItem(id) : await attBlob(id);
+      if (VW !== v) return;
+      if (PDF.test(name)) return await showPdf(body, blob, v);
+      if (TXT.test(name)) { const pre = document.createElement('pre'); pre.className = 'vw-txt'; pre.textContent = await blob.text(); body.replaceChildren(pre); return; }
+      if (blob) { src = URL.createObjectURL(blob); v.cleanup.push(() => URL.revokeObjectURL(src)); }
+      const m = document.createElement(IMG.test(name) ? 'img' : AUD.test(name) ? 'audio' : 'video');
+      if (media) { m.controls = true; m.playsInline = true; m.autoplay = true; v.cleanup.push(() => { m.pause(); m.removeAttribute('src'); m.load(); }); }
+      m.src = src; body.replaceChildren(m);
+    } catch (e) {
+      if (e instanceof Redirecting) return;
+      if (VW === v) body.innerHTML = `<p class="err">Não foi possível abrir o anexo: ${esc(e.message)}</p>`;
     }
+    return;
+  }
+  // Word, Excel e PowerPoint abrem no visualizador do Office na web (sem baixar);
+  // os demais tipos (e os do Office sem internet) não têm como ser exibidos no navegador e são baixados.
+  if (OFF.have[id] != null && !(OFFICE.test(name) && navigator.onLine)) {
+    const b = await idb.get(id, 'att').catch(() => null);
+    if (b) return downloadAttachment(id, name, b);
   }
   const w = window.open('', '_blank');
   try {
