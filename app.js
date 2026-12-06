@@ -58,7 +58,18 @@ async function tokenRequest(params) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error_description || j.error || ('Erro ' + r.status + ' ao obter o token')); e.oauth = true; throw e; }
   const old = LS.get('tok') || {};
-  LS.set('tok', { at: j.access_token, rt: j.refresh_token || old.rt, exp: Date.now() + (j.expires_in - 120) * 1000 });
+  const t = { at: j.access_token, rt: j.refresh_token || old.rt, exp: Date.now() + (j.expires_in - 120) * 1000, iat: Date.now() };
+  LS.set('tok', t);
+  idb.set('tok', t).catch(() => { }); // cópia para a atualização em segundo plano (service worker)
+}
+function tokDel() { LS.del('tok'); idb.del('tok').catch(() => { }); }
+// Se o service worker renovou o token em segundo plano, passa a usar o mais novo.
+async function tokAdopt() {
+  try {
+    const i = await idb.get('tok'), l = LS.get('tok');
+    if (i && i.rt && l && (i.iat || 0) > (l.iat || 0)) LS.set('tok', i);
+    else if (l && l.rt && (!i || (l.iat || 0) > (i.iat || 0))) idb.set('tok', l).catch(() => { });
+  } catch { }
 }
 
 let refreshing = null;
@@ -75,7 +86,7 @@ async function token() {
       if (!e.oauth) { const x = new Error('Sem conexão com a internet.'); x.offline = true; throw x; }
     }
   }
-  LS.del('tok');
+  tokDel();
   return login();
 }
 const loggedIn = () => !!(LS.get('tok') || {}).rt || !!(LS.get('tok') || {}).at;
@@ -319,7 +330,7 @@ function ixRebuild() {
 }
 
 async function ixSave() {
-  await idb.set('ix:' + IX.vaultId, { items: [...IX.items].map(([id, v]) => [id, v.n, v.p, v.f ? 1 : 0, v.c || 0, v.m || 0, v.s || 0]), deltaLink: IX.deltaLink, mode: IX.mode, v: 2, t: Date.now() });
+  await idb.set('ix:' + IX.vaultId, { items: [...IX.items].map(([id, v]) => [id, v.n, v.p, v.f ? 1 : 0, v.c || 0, v.m || 0, v.s || 0, v.h || '']), deltaLink: IX.deltaLink, mode: IX.mode, v: 3, t: Date.now() });
   IX.t = Date.now();
 }
 
@@ -327,13 +338,13 @@ async function ixLoad() {
   IX.vaultId = LS.get('vaultId'); IX.items.clear(); IX.ready = false;
   const d = await idb.get('ix:' + IX.vaultId).catch(() => null);
   if (!d) return false;
-  for (const [id, n, p, f, c, m, sz] of d.items) IX.items.set(id, { n, p, f: !!f, c, m, s: sz });
+  for (const [id, n, p, f, c, m, sz, h] of d.items) IX.items.set(id, { n, p, f: !!f, c, m, s: sz, h: h || '' });
   IX.deltaLink = d.deltaLink; IX.mode = d.mode || 'delta'; IX.t = d.t || 0;
-  if (d.v !== 2) { IX.deltaLink = null; IX.t = 0; } // índice antigo, sem datas: será refeito em segundo plano
+  if (d.v !== 3) { IX.deltaLink = null; IX.t = 0; } // índice antigo, sem datas ou hashes: será refeito em segundo plano
   ixRebuild(); IX.ready = true; return true;
 }
 
-const itemRec = (it, parent) => ({ n: it.name, p: parent, f: !!it.folder, c: Date.parse(it.createdDateTime) || 0, m: Date.parse(it.lastModifiedDateTime) || 0, s: it.size || 0 });
+const itemRec = (it, parent) => ({ n: it.name, p: parent, f: !!it.folder, c: Date.parse(it.createdDateTime) || 0, m: Date.parse(it.lastModifiedDateTime) || 0, s: it.size || 0, h: (it.file && it.file.hashes && it.file.hashes.quickXorHash) || '' });
 async function ixDelta(progress) {
   const first = `/me/drive/items/${encodeURIComponent(IX.vaultId)}/delta?$select=id,name,parentReference,folder,file,deleted,size,createdDateTime,lastModifiedDateTime`;
   let url = IX.deltaLink || first;
@@ -409,6 +420,7 @@ function ixSync(full) {
       status('');
       if (changed || !IX.ready) BL.rev = null;
       if (first || changed) route();
+      await idxApply();
       blSchedule();
       if (OFF.vault !== IX.vaultId) await offLoad();
       offSave(); offRun();
@@ -895,6 +907,113 @@ async function blRun() {
   } catch (e) { console.warn('backlinks', e); }
   finally { BL.running = false; blSave(true); blProgress(true); }
 }
+/* ---------- Índice gravado pelo Obsidian do computador ----------
+   O plugin "Índice do Leitor" grava em .leitor-indice/indice.json.gz os links, propriedades,
+   tags e incorporações de cada nota. Uma entrada só é aproveitada quando o hash dela é igual
+   ao que o OneDrive informa para a nota; as demais continuam sendo analisadas uma a uma. */
+const IDX_PATH = '.leitor-indice/indice.json.gz';
+const BG_TAG = 'atualizar-indice';
+const idxUse = () => LS.get('idxUse', true);
+const idxSigOf = j => (j.file && j.file.hashes && j.file.hashes.quickXorHash) || ((Date.parse(j.lastModifiedDateTime) || 0) + '|' + (j.size || 0));
+const idxItemId = () => IX.byPath.get(norm(IDX_PATH)) || null;
+function swCfgSave() {
+  if (!IX.vaultId) return;
+  idb.set('sw:cfg', { clientId: clientId(), scope: scopes(), vaultId: IX.vaultId, idxId: idxItemId() }).catch(() => { });
+}
+async function idxText(id) {
+  const key = 'idxgz:' + IX.vaultId;
+  let c = await idb.get(key).catch(() => null);
+  if (navigator.onLine) {
+    try {
+      const j = await g('/me/drive/items/' + encodeURIComponent(id));
+      const sig = idxSigOf(j);
+      if (!c || c.sig !== sig) {
+        status('Baixando o índice gravado pelo computador…');
+        const r = await fetch(j['@microsoft.graph.downloadUrl'] || j['@content.downloadUrl']);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        c = { sig, buf: await r.arrayBuffer(), t: Date.now() };
+        idb.set(key, c).catch(() => { });
+      }
+    } catch (e) { if (e instanceof Redirecting) throw e; console.warn('índice do computador', e); }
+  }
+  if (!c) return null;
+  const s = new Blob([c.buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(s).text();
+}
+let idxBusy = null;
+function idxApply() {
+  if (idxBusy) return idxBusy;
+  idxBusy = (async () => {
+    swCfgSave();
+    if (!idxUse() || !IX.ready || BL.vault !== IX.vaultId || typeof DecompressionStream !== 'function') return 0;
+    const id = idxItemId();
+    if (!id) return 0;
+    const need = IX.notes.filter(n => BL.pending.has(n.id) || !BL.targets.has(n.id) || !BL.meta.has(n.id));
+    if (!need.length) return 0;
+    const txt = await idxText(id);
+    if (!txt) return 0;
+    const d = JSON.parse(txt);
+    if (!d || d.v !== 1 || !Array.isArray(d.n)) return 0;
+    const porCaminho = new Map();
+    for (const e of d.n) porCaminho.set(norm(e[0]), e);
+    let n = 0;
+    for (const note of need) {
+      const e = porCaminho.get(norm(note.path)), it = IX.items.get(note.id);
+      if (!e || !it) continue;
+      // [caminho, hash, links, {p, t, e}, tamanho, data]
+      const ok = it.h && e[1] ? it.h === e[1] : (it.s === e[4] && it.m > 0 && it.m <= d.t + 5 * 60e3);
+      if (!ok) continue;
+      BL.targets.set(note.id, e[2]); BL.meta.set(note.id, e[3]); BL.pending.delete(note.id); n++;
+    }
+    LS.set('idxInfo', { t: d.t, total: d.n.length, usadas: n, faltaram: need.length - n, quando: Date.now() });
+    if (n) { BL.rev = null; await blSave(true); }
+    return n;
+  })().catch(e => { if (e instanceof Redirecting) throw e; console.warn('índice do computador', e); return 0; })
+    .finally(() => { idxBusy = null; if (/^Baixando o índice/.test(($('#status') || {}).textContent || '')) status(''); idxProgress(); });
+  return idxBusy;
+}
+function idxStatusText() {
+  if (!idxUse()) return 'Desligado: as notas são analisadas uma a uma no celular.';
+  if (typeof DecompressionStream !== 'function') return 'Este navegador não consegue abrir o índice compactado.';
+  if (IX.ready && !idxItemId()) return 'O arquivo ' + IDX_PATH + ' não foi encontrado no vault. Ative o plugin "Índice do Leitor" no Obsidian do computador.';
+  const i = LS.get('idxInfo');
+  if (!i) return 'Ainda não usado.';
+  const dt = x => new Date(x).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const q = (n, um, varios) => n.toLocaleString('pt-BR') + ' ' + (n === 1 ? um : varios);
+  if (!i.usadas && !i.faltaram) return `Índice gravado pelo computador em ${dt(i.t)}, com ${q(i.total, 'nota', 'notas')}.`;
+  return `Índice gravado pelo computador em ${dt(i.t)}, com ${q(i.total, 'nota', 'notas')}. Na última leitura (${dt(i.quando)}), ${q(i.usadas, 'nota veio', 'notas vieram')} do índice` + (i.faltaram ? ` e ${q(i.faltaram, 'ficou', 'ficaram')} para a análise no celular, por ter${i.faltaram === 1 ? '' : 'em'} mudado depois da gravação.` : '.');
+}
+function idxProgress() { const el = $('#idxstatus'); if (el) el.textContent = idxStatusText(); }
+
+/* Atualização em segundo plano (Periodic Background Sync): o service worker baixa o índice
+   de tempos em tempos, com o aplicativo fechado. Só existe no Chrome e similares, com o app instalado. */
+async function bgReg() {
+  if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return null;
+  const reg = await Promise.race([navigator.serviceWorker.ready, sleep(3000).then(() => null)]);
+  return reg && reg.periodicSync ? reg : null;
+}
+async function bgSet(on) {
+  const reg = await bgReg();
+  if (!reg) return 'Este navegador não oferece atualização em segundo plano. Ela existe no Chrome (e navegadores derivados) do Android, com o aplicativo instalado na tela inicial.';
+  if (!on) { await reg.periodicSync.unregister(BG_TAG).catch(() => { }); LS.set('bgSync', false); return bgStatusText(); }
+  let st = 'granted';
+  try { st = (await navigator.permissions.query({ name: 'periodic-background-sync' })).state; } catch { }
+  if (st !== 'granted') { LS.set('bgSync', false); return 'O navegador ainda não liberou a atualização em segundo plano. Instale o aplicativo na tela inicial (menu do Chrome, "Adicionar à tela inicial" ou "Instalar app") e abra-o por ali; o Chrome só libera o recurso para aplicativos instalados e usados com frequência. Depois, tente ligar de novo.'; }
+  swCfgSave();
+  await reg.periodicSync.register(BG_TAG, { minInterval: 4 * 3600e3 });
+  LS.set('bgSync', true);
+  return bgStatusText();
+}
+async function bgStatusText() {
+  const reg = await bgReg().catch(() => null);
+  if (!reg) return 'Não disponível neste navegador.';
+  const tags = await reg.periodicSync.getTags().catch(() => []);
+  const on = tags.includes(BG_TAG);
+  const c = IX.vaultId ? await idb.get('idxgz:' + IX.vaultId).catch(() => null) : null;
+  const ult = c && c.bg ? ` Último download em segundo plano: ${new Date(c.t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}.` : '';
+  return (on ? 'Ligada. O navegador decide o momento de cada atualização (em geral algumas vezes por dia, mais quando o celular está carregando e no Wi-Fi).' : 'Desligada.') + ult;
+}
+
 function blReverse() {
   if (BL.rev) return BL.rev;
   const rev = new Map();
@@ -1553,7 +1672,7 @@ async function viewPicker(fid) {
       IX.vaultId = me.id; IX.items.clear(); IX.ready = false; IX.deltaLink = null; IX.mode = 'delta';
       location.hash = '#/';
       const had = await ixLoad(); await blLoad(); await offLoad();
-      if (!had) ixSync(true).catch(() => { }); else { route(); blSchedule(); }
+      if (!had) ixSync(true).catch(() => { }); else { route(); idxApply().then(() => blSchedule()); }
     };
   } catch (e) { if (!(e instanceof Redirecting)) showError(e); }
 }
@@ -1584,27 +1703,38 @@ function viewConfig() {
     <p><b>Backlinks:</b> para mostrar quais notas apontam para a nota aberta, o aplicativo lê uma vez todas as notas do vault e guarda só a lista de links de cada uma; depois relê apenas as notas alteradas.<br>
     <select id="blmode">${[['wifi', 'Analisar só no Wi-Fi'], ['always', 'Analisar também nos dados móveis'], ['off', 'Não analisar']].map(([v, t]) => `<option value="${v}" ${blMode() === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
     <button class="btn sec" id="blredo">Refazer a análise</button><br><span class="muted" id="blstatus"></span></p>
+    <p><b>Índice gravado pelo computador:</b> o plugin "Índice do Leitor", no Obsidian do computador, grava num único arquivo os links e as propriedades de todas as notas; o aplicativo baixa esse arquivo e só analisa uma a uma as notas alteradas depois da gravação.<br>
+    <select id="idxuse">${[['on', 'Usar o índice do computador'], ['off', 'Não usar']].map(([v, t]) => `<option value="${v}" ${(idxUse() ? 'on' : 'off') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="muted" id="idxstatus"></span></p>
+    <p><b>Atualização em segundo plano:</b> com o aplicativo fechado, o navegador baixa de tempos em tempos o índice gravado pelo computador, para que ele já esteja no celular quando o aplicativo for aberto.<br>
+    <select id="bgsync">${[['off', 'Desligada'], ['on', 'Ligada']].map(([v, t]) => `<option value="${v}" ${(LS.get('bgSync', false) ? 'on' : 'off') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="muted" id="bgstatus"></span></p>
     <p class="muted">O índice guarda apenas nomes e localização dos arquivos, neste aparelho. As notas são lidas do OneDrive a cada abertura; a última versão lida fica guardada para consulta sem internet, assim como as imagens já exibidas, até o limite escolhido; quando ele é atingido, as imagens vistas há mais tempo são apagadas primeiro.</p>`;
   const s = $('#salvar'); if (s) s.onclick = () => { LS.set('clientId', $('#cid').value.trim()); location.hash = '#/'; route(); };
   const e = $('#entrar'); if (e) e.onclick = () => login().catch(() => { });
-  const o = $('#sair'); if (o) o.onclick = () => { LS.del('tok'); viewConfig(); };
+  const o = $('#sair'); if (o) o.onclick = () => { tokDel(); viewConfig(); };
   $('#trocar').onclick = () => { location.hash = '#/escolher/'; };
   const showUse = async () => { await IC.load(); const n = Object.keys(IC.meta).length; $('#icuso').textContent = `${n} ${n === 1 ? 'imagem' : 'imagens'}, ${(IC.total() / MB).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`; };
   showUse();
   $('#iclim').onchange = async ev => { LS.set('imgLimitMB', +ev.target.value); if (+ev.target.value === 0) await IC.clear(); showUse(); };
   $('#iclimpar').onclick = async () => { await IC.clear(); showUse(); };
-  blProgress(); offProgT = 0; offProgress();
+  blProgress(); offProgT = 0; offProgress(); idxProgress();
+  bgStatusText().then(t => { const el = $('#bgstatus'); if (el) el.textContent = t; });
+  $('#idxuse').onchange = async ev => { LS.set('idxUse', ev.target.value === 'on'); idxProgress(); if (idxUse()) { await idxApply(); blSchedule(); blProgress(); } };
+  $('#bgsync').onchange = async ev => {
+    const el = $('#bgstatus'); el.textContent = 'Aguarde…';
+    try { el.textContent = await bgSet(ev.target.value === 'on'); } catch (e) { el.textContent = 'Falha: ' + (e.message || e); }
+    ev.target.value = LS.get('bgSync', false) ? 'on' : 'off';
+  };
   $('#theme').onchange = ev => { LS.set('theme', ev.target.value); applyTheme(); };
   $('#hsize').onchange = ev => { LS.set('hsize', ev.target.value); applyTheme(); };
   $('#tsize').onchange = ev => { LS.set('tsize', ev.target.value); applyTheme(); };
   $('#wtoggle').onclick = () => {
     if (canWrite()) { LS.set('canWrite', false); viewConfig(); return; }
     if (!confirm('Para editar notas, o aplicativo precisa de permissão para gravar no seu OneDrive. Você será levado à tela da Microsoft para autorizar. Continuar?')) return;
-    LS.set('canWrite', true); LS.del('tok'); login().catch(() => { });
+    LS.set('canWrite', true); tokDel(); login().catch(() => { });
   };
   $('#offmode').onchange = ev => { LS.set('offMode', ev.target.value); offRun(); offProgT = 0; offProgress(); };
   $('#blmode').onchange = ev => { LS.set('blMode', ev.target.value); blRun(); blProgress(); };
-  $('#blredo').onclick = () => { BL.targets.clear(); BL.rev = null; blSchedule(); blProgress(); };
+  $('#blredo').onclick = async () => { BL.targets.clear(); BL.meta.clear(); BL.rev = null; await idxApply(); blSchedule(); blProgress(); idxProgress(); };
   const r = $('#reindex'); if (r) r.onclick = () => { location.hash = '#/'; ixSync(true).catch(() => { }); };
 }
 
@@ -1669,11 +1799,13 @@ window.addEventListener('hashchange', route);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
   try { await handleRedirect(); }
   catch (e) { view().innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  await tokAdopt();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tokAdopt(); });
   if (clientId() && loggedIn() && LS.get('vaultId')) {
     const had = await ixLoad();
     await blLoad(); await offLoad();
     route();
-    if (had) { blSchedule(); offRun(); }
+    if (had) { idxApply().then(() => blSchedule()); offRun(); }
     ixSync(!had).catch(() => { });
   } else route();
 })();
