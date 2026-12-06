@@ -329,8 +329,10 @@ function ixRebuild() {
   IX.notes.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 }
 
+const ixTuple = (id, v) => [id, v.n, v.p, v.f ? 1 : 0, v.c || 0, v.m || 0, v.s || 0, v.h || ''];
+const ixFromTuple = ([id, n, p, f, c, m, sz, h]) => [id, { n, p, f: !!f, c, m, s: sz, h: h || '' }];
 async function ixSave() {
-  await idb.set('ix:' + IX.vaultId, { items: [...IX.items].map(([id, v]) => [id, v.n, v.p, v.f ? 1 : 0, v.c || 0, v.m || 0, v.s || 0, v.h || '']), deltaLink: IX.deltaLink, mode: IX.mode, v: 3, t: Date.now() });
+  await idb.set('ix:' + IX.vaultId, { items: [...IX.items].map(([id, v]) => ixTuple(id, v)), deltaLink: IX.deltaLink, mode: IX.mode, v: 3, t: Date.now() });
   IX.t = Date.now();
 }
 
@@ -338,27 +340,42 @@ async function ixLoad() {
   IX.vaultId = LS.get('vaultId'); IX.items.clear(); IX.ready = false;
   const d = await idb.get('ix:' + IX.vaultId).catch(() => null);
   if (!d) return false;
-  for (const [id, n, p, f, c, m, sz, h] of d.items) IX.items.set(id, { n, p, f: !!f, c, m, s: sz, h: h || '' });
+  for (const t of d.items) { const [id, v] = ixFromTuple(t); IX.items.set(id, v); }
   IX.deltaLink = d.deltaLink; IX.mode = d.mode || 'delta'; IX.t = d.t || 0;
-  if (d.v !== 3) { IX.deltaLink = null; IX.t = 0; } // índice antigo, sem datas ou hashes: será refeito em segundo plano
+  // índice muito antigo, sem datas: será refeito em segundo plano. O da versão 2 (sem os hashes do
+  // OneDrive) continua valendo; os hashes chegam aos poucos, à medida que os arquivos mudam.
+  if (d.v !== 3 && d.v !== 2) { IX.deltaLink = null; IX.t = 0; }
   ixRebuild(); IX.ready = true; return true;
 }
 
 const itemRec = (it, parent) => ({ n: it.name, p: parent, f: !!it.folder, c: Date.parse(it.createdDateTime) || 0, m: Date.parse(it.lastModifiedDateTime) || 0, s: it.size || 0, h: (it.file && it.file.hashes && it.file.hashes.quickXorHash) || '' });
 async function ixDelta(progress) {
-  const first = `/me/drive/items/${encodeURIComponent(IX.vaultId)}/delta?$select=id,name,parentReference,folder,file,deleted,size,createdDateTime,lastModifiedDateTime`;
-  let url = IX.deltaLink || first;
-  let n = 0, changed = false;
+  const sel = '$select=id,name,parentReference,folder,file,deleted,size,createdDateTime,lastModifiedDateTime';
+  const base = `/me/drive/items/${encodeURIComponent(IX.vaultId)}/delta`;
   const incremental = !!IX.deltaLink;
   const items = incremental ? IX.items : new Map(); // leitura completa: monta um índice novo e troca no fim
+  // A leitura completa é retomada de onde parou se o aplicativo for fechado no meio dela.
+  const fullKey = 'ixfull:' + IX.vaultId;
+  let url = IX.deltaLink || `${base}?$top=1000&${sel}`;
+  let n = 0, changed = false, pages = 0, resumed = false, semTop = false;
+  if (!incremental) {
+    const r = await idb.get(fullKey).catch(() => null);
+    if (r && r.next && Date.now() - r.t < 12 * 3600e3) {
+      for (const t of r.items) { const [id, v] = ixFromTuple(t); items.set(id, v); }
+      url = r.next; n = items.size; resumed = true;
+    }
+  }
   await IC.load();
   while (url) {
     let j;
     try { j = await g(url); }
     catch (e) {
       if (e.status === 410 && IX.deltaLink) { IX.deltaLink = null; return ixDelta(progress); }
+      if (resumed && e.status >= 400 && e.status < 500) { await idb.del(fullKey).catch(() => { }); return ixDelta(progress); }
+      if (!incremental && !resumed && !pages && !semTop && e.status === 400) { semTop = true; url = `${base}?${sel}`; continue; } // servidor recusou páginas de 1000 itens
       throw e;
     }
+    pages++;
     for (const it of j.value || []) {
       n++;
       if (it.id === IX.vaultId) continue;
@@ -368,12 +385,31 @@ async function ixDelta(progress) {
       items.set(it.id, itemRec(it, it.parentReference && it.parentReference.id)); changed = true;
       if (incremental && !it.folder && isMd(it.name)) BL.pending.add(it.id);
     }
-    progress && progress(n);
-    if (j['@odata.nextLink']) url = j['@odata.nextLink'];
-    else { IX.deltaLink = j['@odata.deltaLink'] || null; url = null; }
+    if (progress && (!incremental || n > 500)) progress(n);
+    if (j['@odata.nextLink']) {
+      url = j['@odata.nextLink'];
+      if (!incremental && pages % 10 === 0) await idb.set(fullKey, { items: [...items].map(([id, v]) => ixTuple(id, v)), next: url, t: Date.now() }).catch(() => { });
+    } else { IX.deltaLink = j['@odata.deltaLink'] || null; url = null; }
   }
-  if (!incremental) { IX.items = items; changed = true; }
+  if (!incremental) { IX.items = items; changed = true; idb.del(fullKey).catch(() => { }); }
   return changed;
+}
+
+/* Alterações que o service worker leu em segundo plano: o índice de arquivos já foi atualizado por ele;
+   aqui só se marcam as notas a reanalisar e as cópias guardadas no aparelho que ficaram velhas. */
+async function swChangesApply() {
+  if (!IX.vaultId) return;
+  const key = 'sw:changes:' + IX.vaultId;
+  const ch = await idb.get(key).catch(() => null);
+  if (!ch || !ch.length) return;
+  await IC.load();
+  for (const [id, del, md] of ch) {
+    if (IC.meta && IC.meta[id]) IC.drop(id);
+    if (OFF.have[id] != null) OFF.stale.add(id);
+    if (!del && md && BL.vault === IX.vaultId) BL.pending.add(id);
+  }
+  await idb.del(key).catch(() => { });
+  blSave(); offSave();
 }
 
 async function ixCrawl(progress) {
@@ -401,18 +437,19 @@ let syncing = null;
 function ixSync(full) {
   if (syncing) return syncing;
   syncing = (async () => {
-    const prog = n => status(`Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
+    const prog = n => status(`${IX.ready ? 'Atualizando a lista de arquivos do vault' : 'Indexando o vault'}… ${n.toLocaleString('pt-BR')} itens lidos`);
     status(IX.ready ? 'Verificando alterações no vault…' : 'Indexando o vault pela primeira vez…');
     try {
       if (full) IX.deltaLink = null;
       if (IX.mode === 'crawl' && !full && Date.now() - IX.t < 12 * 3600e3) { status(''); return; }
       let changed;
-      try { changed = await ixDelta(IX.ready ? null : prog); IX.mode = 'delta'; }
+      try { changed = await ixDelta(prog); IX.mode = 'delta'; }
       catch (e) {
         if (e instanceof Redirecting || e.status === 401 || e.status === 403) throw e;
         console.warn('delta indisponível, usando varredura', e);
         IX.mode = 'crawl'; await ixCrawl(prog); changed = true;
       }
+      status(''); // a consulta ao OneDrive terminou; o resto é feito no aparelho
       if (changed || !IX.ready) { ixRebuild(); }
       await ixSave();
       const first = !IX.ready; IX.ready = true;
@@ -1705,7 +1742,7 @@ function viewConfig() {
     <button class="btn sec" id="blredo">Refazer a análise</button><br><span class="muted" id="blstatus"></span></p>
     <p><b>Índice gravado pelo computador:</b> o plugin "Índice do Leitor", no Obsidian do computador, grava num único arquivo os links e as propriedades de todas as notas; o aplicativo baixa esse arquivo e só analisa uma a uma as notas alteradas depois da gravação.<br>
     <select id="idxuse">${[['on', 'Usar o índice do computador'], ['off', 'Não usar']].map(([v, t]) => `<option value="${v}" ${(idxUse() ? 'on' : 'off') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="muted" id="idxstatus"></span></p>
-    <p><b>Atualização em segundo plano:</b> com o aplicativo fechado, o navegador baixa de tempos em tempos o índice gravado pelo computador, para que ele já esteja no celular quando o aplicativo for aberto.<br>
+    <p><b>Atualização em segundo plano:</b> com o aplicativo fechado, o navegador atualiza de tempos em tempos a lista de arquivos do vault e baixa o índice gravado pelo computador, para que quase nada falte verificar quando o aplicativo for aberto.<br>
     <select id="bgsync">${[['off', 'Desligada'], ['on', 'Ligada']].map(([v, t]) => `<option value="${v}" ${(LS.get('bgSync', false) ? 'on' : 'off') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br><span class="muted" id="bgstatus"></span></p>
     <p class="muted">O índice guarda apenas nomes e localização dos arquivos, neste aparelho. As notas são lidas do OneDrive a cada abertura; a última versão lida fica guardada para consulta sem internet, assim como as imagens já exibidas, até o limite escolhido; quando ele é atingido, as imagens vistas há mais tempo são apagadas primeiro.</p>`;
   const s = $('#salvar'); if (s) s.onclick = () => { LS.set('clientId', $('#cid').value.trim()); location.hash = '#/'; route(); };
@@ -1804,6 +1841,7 @@ window.addEventListener('hashchange', route);
   if (clientId() && loggedIn() && LS.get('vaultId')) {
     const had = await ixLoad();
     await blLoad(); await offLoad();
+    if (had) await swChangesApply();
     route();
     if (had) { idxApply().then(() => blSchedule()); offRun(); }
     ixSync(!had).catch(() => { });
