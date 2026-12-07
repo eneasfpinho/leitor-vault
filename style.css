@@ -153,3 +153,9 @@ body.vw-on{overflow:hidden}
 #viewer .vw-body>audio{width:100%;margin:auto}
 #viewer .vw-page{flex:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35);margin:0 0 8px}
 #viewer .vw-txt{align-self:stretch;white-space:pre-wrap;word-break:break-word;font-size:14px;margin:0}
+.bfichas{margin:6px 0 12px}
+.bficha{display:grid;grid-template-columns:min(var(--bf-larg,250px),38%) 1fr;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line)}
+.bficha-img .bcard-img,.bficha-img .bcard-noimg{aspect-ratio:auto;object-fit:contain;height:auto;min-height:60px}
+.bficha-t{border-collapse:collapse;width:100%;font-size:14px}
+.bficha-t th,.bficha-t td{border:1px solid var(--line);padding:4px 8px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+.bficha-t th{background:var(--soft);width:35%;font-weight:600}

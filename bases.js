@@ -360,7 +360,7 @@ function colVal(col, env) {
   return coerceLink(getProp(env.file.properties, col));
 }
 function colLabel(col, base) {
-  const p = base.properties && getProp(base.properties, col);
+  const p = base.properties && (getProp(base.properties, col) || getProp(base.properties, String(col).replace(/^note\./, '')));
   if (p && p.displayName) return p.displayName;
   const nice = { 'file.name': 'Nome', 'file.basename': 'Nome', 'file.path': 'Caminho', 'file.folder': 'Pasta', 'file.ext': 'Extensão', 'file.size': 'Tamanho', 'file.ctime': 'Criado', 'file.mtime': 'Modificado', 'file.tags': 'Tags', 'file.links': 'Links', 'file.backlinks': 'Backlinks', 'file.embeds': 'Incorporações' };
   return nice[col] || String(col).replace(/^(note|formula)\./, '');
@@ -469,6 +469,17 @@ function viewHTML(base, view, thisFile) {
       let img = '';
       if (imgCol) { const v = colVal(imgCol, r); img = cardImg(v, r.file.id); }
       return `<div class="bcard">${img}<div class="bcard-t">${linkToId(r.file.id, r.file.basename)}</div>${rest.map(c => { const h = cellHTML(c, colVal(c, r), r.file); return h ? `<div class="bcard-f"><span class="muted">${esc(colLabel(c, base))}:</span> ${h}</div>` : ''; }).join('')}</div>`;
+    }).join('')}</div>`).join('');
+  }
+  if (type === 'fichas') {
+    const norm = c => /^(note|file|formula|this)\./.test(c) ? c : 'note.' + c;
+    const imgCol = view.imagem ? norm(String(view.imagem)) : null;
+    let fcols = cols.map(norm).filter(c => c !== imgCol);
+    if (!fcols.length) fcols = ['file.name'];
+    const larg = Math.max(60, Math.min(600, +view.largura || 250));
+    return count + groups.map(([g, rs]) => (g ? `<h3 class="bgroup">${esc(g)}</h3>` : '') + `<div class="bfichas" style="--bf-larg:${larg}px">${rs.map(r => {
+      const img = imgCol ? cardImg(colVal(imgCol, r), r.file.id) : '';
+      return `<div class="bficha">${imgCol ? `<div class="bficha-img">${img}</div>` : ''}<table class="bficha-t"><tbody>${fcols.map(c => `<tr><th>${esc(colLabel(c, base))}</th><td>${cellHTML(c, colVal(c, r), r.file)}</td></tr>`).join('')}</tbody></table></div>`;
     }).join('')}</div>`).join('');
   }
   if (type === 'list') {
