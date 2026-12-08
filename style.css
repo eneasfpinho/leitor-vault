@@ -90,6 +90,7 @@ body.page-tools:not(.tools-on) .notepath,body.page-tools:not(.tools-on) .offbar,
 .alias{color:var(--muted);font-size:.9em}
 .searchrow{display:flex;gap:6px;align-items:center}.searchrow input{flex:1}
 .calbtn{margin:0;padding:8px 10px;font-size:18px}
+.homebtns{display:flex;gap:8px;margin:10px 0 4px}.homebtns .btn{flex:1;margin:0}.homebtns .btn.on{background:var(--accent);color:#fff}
 /* Calendário do mês (reprodução do plugin calendario-mes) */
 .calendario-mes{display:inline-block;margin:.25em 0;font-size:14px;line-height:1.2}
 .calendario-mes table{border-collapse:collapse;margin:0;width:auto;border:1px solid var(--line);border-radius:6px}

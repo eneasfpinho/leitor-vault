@@ -1605,8 +1605,9 @@ function viewHome(focus) {
     <div id="calbox" ${LS.get('calOpen', false) ? '' : 'hidden'}></div>
     <ul class="list" id="res"></ul>
     <div id="home-extra">
-      <div id="bm"></div>
-      ${recent.length ? `<h2 class="sec">Abertas recentemente</h2><ul class="list">${recent.map(id => noteLi(id)).join('')}</ul>` : ''}
+      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false">⭐ Favoritos</button><button class="btn sec" id="recbtn" aria-expanded="false">🕘 Recentes</button></div>
+      <div id="bm" hidden></div>
+      <div id="recbox" hidden>${recent.length ? `<h2 class="sec">Abertas recentemente</h2><ul class="list">${recent.map(id => noteLi(id)).join('')}</ul>` : '<p class="muted">Nenhuma nota aberta recentemente.</p>'}</div>
       <h2 class="sec">Vault</h2>
       <ul class="list">
         <li><a href="#/pasta/${encodeURIComponent(IX.vaultId)}">📁 Navegar pelas pastas</a></li>
@@ -1615,10 +1616,18 @@ function viewHome(focus) {
       <p class="muted">${IX.notes.length.toLocaleString('pt-BR')} notas no índice${IX.t ? ', atualizado em ' + new Date(IX.t).toLocaleString('pt-BR') : ''}.</p>
     </div>`;
   const q = $('#q'), res = $('#res'), extra = $('#home-extra');
-  const showBm = bm => { const box = document.getElementById('bm'); if (!box) return; const open = [...box.querySelectorAll('details[open] > summary')].map(x => x.textContent); box.innerHTML = bmHTML(bm); box.querySelectorAll('details > summary').forEach(x => { if (open.includes(x.textContent)) x.parentElement.open = true; }); };
+  const showBm = bm => { const box = document.getElementById('bm'); if (!box) return; const open = [...box.querySelectorAll('details[open] > summary')].map(x => x.textContent); box.innerHTML = bmHTML(bm) || '<p class="muted">Nenhum favorito.</p>'; box.querySelectorAll('details > summary').forEach(x => { if (open.includes(x.textContent)) x.parentElement.open = true; }); };
   const calbox = $('#calbox');
   if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName);
   $('#calbtn').onclick = () => { calbox.hidden = !calbox.hidden; LS.set('calOpen', !calbox.hidden); if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName); };
+  const bmbox = $('#bm'), recbox = $('#recbox'), bmbtn = $('#bmbtn'), recbtn = $('#recbtn');
+  const toggleList = (box, btn, other, otherBtn) => {
+    const abrir = box.hidden;
+    box.hidden = !abrir; btn.classList.toggle('on', abrir); btn.setAttribute('aria-expanded', abrir);
+    if (abrir) { other.hidden = true; otherBtn.classList.remove('on'); otherBtn.setAttribute('aria-expanded', false); }
+  };
+  bmbtn.onclick = () => toggleList(bmbox, bmbtn, recbox, recbtn);
+  recbtn.onclick = () => toggleList(recbox, recbtn, bmbox, bmbtn);
   bmLoad(false).then(showBm).then(() => navigator.onLine ? bmLoad(true).then(showBm) : null).catch(() => { });
   const saved = sessionStorage.getItem('vl_q') || '';
   const run = () => {
