@@ -1406,9 +1406,12 @@ function tarEhTarefa(id) {
   }
   return false;
 }
-const tarIds = () => IX.notes.filter(n => !n.base && tarEhTarefa(n.id)).map(n => n.id);
+// pastas fora da busca de tarefas (modelos de nota também têm Tipo de nota @Tarefa)
+const TAR_EXCLUIR = ['800 Modelos'];
+const tarFora = n => TAR_EXCLUIR.some(x => { const k = norm(x) + '/'; return norm(n.path).startsWith(k); });
+const tarIds = () => IX.notes.filter(n => !n.base && !tarFora(n) && tarEhTarefa(n.id)).map(n => n.id);
 // Notas a reler para atualizar o painel: as que já constam como tarefa e as que seguem a convenção do ! no nome.
-const tarCandidatas = () => IX.notes.filter(n => !n.base && (n.name.startsWith('!') || tarEhTarefa(n.id))).map(n => n.id);
+const tarCandidatas = () => IX.notes.filter(n => !n.base && !tarFora(n) && (n.name.startsWith('!') || tarEhTarefa(n.id))).map(n => n.id);
 const tarTexto = v => (Array.isArray(v) ? v[0] : v) == null ? '' : String(Array.isArray(v) ? v[0] : v);
 function tarStatus(v) {
   const t = fold(tarTexto(v).replace(/\[\[|\]\]/g, '').split('|')[0]);
@@ -1455,6 +1458,8 @@ async function tarShow(box) {
   const pinta = () => { if (!box.isConnected) return; const o = (box.querySelector('details.tarfeitas') || {}).open; box.innerHTML = tarHTML(); if (o) box.querySelector('details.tarfeitas').open = true; tarWire(box); };
   pinta();
   if (!navigator.onLine || tarRefresh) return;
+  await tdImport(true).catch(() => { });
+  pinta();
   // relê as notas de tarefa para mostrar o status atual (o índice pode estar defasado)
   const ids = tarCandidatas();
   if (!ids.length) return;
@@ -1484,6 +1489,91 @@ function tarWire(box) {
       tarShow(box);
     });
   });
+}
+
+/* ---------- Tarefas novas do Todoist viram notas no vault (mesmo com o computador desligado) ----------
+   O token e a pasta vêm da configuração do plugin Tarefas (Obsidian e Todoist), guardada no próprio vault.
+   A nota é criada no mesmo modelo do plugin, com o ID Todoist; quando o Obsidian do computador abrir,
+   o plugin reconhece a nota pelo ID, completa etiquetas, projetos e pessoas e não cria outra. */
+const TD_CFG = '.obsidian/plugins/tarefas-obsidian-todoist/data.json';
+const TD_API = 'https://api.todoist.com/api/v1';
+let tdBusy = null;
+const tdNomeArquivo = s => String(s).replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+const tdDoTodoist = s => String(s || '').replace(/＠/g, '@').replace(/＃/g, '#');
+const tdData = v => { const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || '')); return m ? m[1] : ''; };
+function tdIdsConhecidos() {
+  const ids = new Set(LS.get('tdCriadas:' + IX.vaultId, []));
+  for (const [, m] of BL.meta) { const v = m && m.p && m.p['ID Todoist']; if (v != null && v !== '') ids.add(String(v).trim()); }
+  return ids;
+}
+function tdNotaComId(id) { for (const [nid, m] of BL.meta) if (m && m.p && String(m.p['ID Todoist'] ?? '').trim() === id && IX.items.has(nid)) return nid; return null; }
+async function tdTarefas(token) {
+  const out = []; let cursor = null;
+  for (let i = 0; i < 20; i++) {
+    let r;
+    try { r = await fetch(TD_API + '/tasks?limit=200' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { headers: { Authorization: 'Bearer ' + token } }); }
+    catch (e) { throw new Error('Não foi possível consultar o Todoist (sem conexão ou acesso bloqueado pelo navegador).'); }
+    if (!r.ok) throw new Error('O Todoist respondeu com erro ' + r.status + '.');
+    const j = await r.json();
+    out.push(...(Array.isArray(j) ? j : j.results || []));
+    cursor = j.next_cursor; if (!cursor) break;
+  }
+  return out;
+}
+function tdNota(it, nome, paiNome) {
+  const q = x => JSON.stringify(String(x));
+  const venc = it.due ? tdData(it.due.date) : '';
+  return ['---', 'aliases:', 'Tipo de nota:', '  - "[[@Tarefa]]"',
+    'Data de criação: ' + (tdData(it.added_at) || tarHoje()), 'Data de início: ', 'Vencimento: ' + venc, 'Data de conclusão: ',
+    paiNome ? 'Projetos:\n  - ' + q('[[' + paiNome + ']]') : 'Projetos:', 'Pessoas:', 'Status da tarefa: em aberto', 'tags:',
+    'ID Todoist: ' + q(it.id), '---', '', '# [[' + nome + ']]', '', ''].join('\n');
+}
+function tdImport(aviso) {
+  if (tdBusy) return tdBusy;
+  if (!IX.ready || !canWrite() || !navigator.onLine) return Promise.resolve(0);
+  if (!aviso && Date.now() - LS.get('tdLast', 0) < 60e3) return Promise.resolve(0);
+  tdBusy = (async () => {
+    LS.set('tdLast', Date.now());
+    const cfgId = IX.byPath.get(norm(TD_CFG));
+    if (!cfgId) return 0;
+    const cfg = JSON.parse(await g('/me/drive/items/' + encodeURIComponent(cfgId) + '/content', { text: true }));
+    if (!cfg.token) return 0;
+    const pasta = cfg.pasta || 'Tarefas', fid = folderByPath(pasta);
+    if (!fid) return 0;
+    const conhecidos = tdIdsConhecidos();
+    for (const k of Object.keys(cfg.mapa || {})) conhecidos.add(String(k));
+    const novas = (await tdTarefas(cfg.token)).filter(it => !it.checked && !it.is_deleted && !conhecidos.has(String(it.id)));
+    if (!novas.length) return 0;
+    // as tarefas-mãe antes das filhas
+    const ids = new Set(novas.map(i => String(i.id))), ordem = [], visto = new Set();
+    const por = it => { if (visto.has(it.id)) return; visto.add(it.id); const p = it.parent_id && ids.has(String(it.parent_id)) ? novas.find(x => String(x.id) === String(it.parent_id)) : null; if (p) por(p); ordem.push(it); };
+    novas.forEach(por);
+    const criadas = LS.get('tdCriadas:' + IX.vaultId, []), nomes = new Map();
+    let n = 0;
+    for (const it of ordem) {
+      const base = tdNomeArquivo(tdDoTodoist(it.content).replace(/^!\s*/, ''));
+      if (!base) continue;
+      const nome = '!' + base;
+      // já existe nota com esse nome: provavelmente o Obsidian já a criou e o OneDrive ainda não trouxe a configuração
+      if (childByName(fid, nome + '.md')) continue;
+      let paiNome = '';
+      if (it.parent_id) {
+        const pid = String(it.parent_id);
+        if (nomes.has(pid)) paiNome = nomes.get(pid);
+        else { const nid = tdNotaComId(pid); if (nid) paiNome = IX.items.get(nid).n.replace(/\.md$/i, ''); }
+      }
+      const txt = tdNota(it, nome, paiNome);
+      const r = await gw('/me/drive/items/' + encodeURIComponent(fid) + ':/' + encodeURIComponent(nome + '.md') + ':/content?@microsoft.graph.conflictBehavior=fail', txt, { 'Content-Type': 'text/plain; charset=utf-8' });
+      IX.items.set(r.id, itemRec(r, fid)); ixRebuild();
+      idb.set('note:' + r.id, txt).catch(() => { }); blNoteRead(r.id, txt);
+      nomes.set(String(it.id), nome); criadas.push(String(it.id)); n++;
+    }
+    LS.set('tdCriadas:' + IX.vaultId, criadas.slice(-500));
+    if (n) { await ixSave(); toast(n === 1 ? '1 tarefa do Todoist foi criada no vault.' : n + ' tarefas do Todoist foram criadas no vault.'); }
+    return n;
+  })().catch(e => { if (e instanceof Redirecting) throw e; console.warn('todoist', e); if (aviso) toast(e.message || String(e)); return 0; })
+    .finally(() => { tdBusy = null; });
+  return tdBusy;
 }
 
 /* ---------- Favoritos (plugin Favoritos/Bookmarks do Obsidian) ---------- */
@@ -1838,6 +1928,7 @@ function viewConfig() {
     <button class="btn sec" id="iclimpar">Apagar imagens guardadas</button></p>
     <p><b>Edição de notas:</b> ${canWrite() ? 'ativada. É possível marcar caixas de seleção tocando nelas, acrescentar anotações ao fim da nota e editar o texto.' : 'desativada. Ao ativar, a Microsoft pede uma nova autorização, agora para gravar arquivos no OneDrive.'}<br>
     <button class="btn ${canWrite() ? 'sec' : ''}" id="wtoggle">${canWrite() ? 'Desativar edição' : 'Ativar edição'}</button></p>
+    <p><b>Tarefas do Todoist:</b> com a edição ativada, as tarefas novas criadas no Todoist viram notas na pasta de tarefas do vault sempre que o aplicativo é aberto ou o painel Tarefas é exibido. O token e a pasta são lidos da configuração do plugin Tarefas no vault.</p>
     <p><b>Tamanho dos títulos:</b> <select id="hsize">${[['p', 'Pequenos'], ['m', 'Médios'], ['g', 'Grandes']].map(([v, t]) => `<option value="${v}" ${LS.get('hsize', 'g') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br>
     <b>Tamanho do texto:</b> <select id="tsize">${[['p', 'Pequeno'], ['m', 'Médio'], ['g', 'Grande']].map(([v, t]) => `<option value="${v}" ${LS.get('tsize', 'm') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></p>
     <p><b>Aparência:</b> <select id="theme">${[['auto', 'Automática (segue o celular)'], ['light', 'Tema claro'], ['dark', 'Tema escuro']].map(([v, t]) => `<option value="${v}" ${LS.get('theme', 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></p>
@@ -1943,13 +2034,13 @@ window.addEventListener('hashchange', route);
   try { await handleRedirect(); }
   catch (e) { view().innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   await tokAdopt();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tokAdopt(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tokAdopt().then(() => tdImport()).catch(() => { }); });
   if (clientId() && loggedIn() && LS.get('vaultId')) {
     const had = await ixLoad();
     await blLoad(); await offLoad();
     if (had) await swChangesApply();
     route();
     if (had) { idxApply().then(() => blSchedule()); offRun(); }
-    ixSync(!had).catch(() => { });
+    ixSync(!had).then(() => tdImport()).catch(() => { });
   } else route();
 })();
