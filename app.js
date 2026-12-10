@@ -1392,12 +1392,23 @@ function toast(msg) {
 }
 
 /* ---------- Tarefas (notas da pasta de tarefas do plugin Tarefas, Obsidian e Todoist) ----------
-   O botão Tarefas da página inicial lista todas as notas de tarefa. Marcar a caixa grava na nota
+   O botão Tarefas da página inicial lista todas as notas com Tipo de nota [[@Tarefa]]. Marcar a caixa grava na nota
    "Status da tarefa": "[[@Tarefa @Concluída]]" (e a Data de conclusão, se vazia); desmarcar volta a "em aberto". */
-const TAR_PASTA = '900 Não publicável/Tarefas';
 const TAR_CONCLUIDA = '[[@Tarefa @Concluída]]';
 const TAR_PROP = 'Status da tarefa', TAR_CONC = 'Data de conclusão', TAR_VENC = 'Vencimento';
-const tarIds = () => { const pre = norm(TAR_PASTA) + '/'; return IX.notes.filter(n => !n.base && norm(n.path).startsWith(pre)).map(n => n.id); };
+// Tarefa é a nota cuja propriedade "Tipo de nota" contém o link [[@Tarefa]] (o prefixo ! no nome é só convenção).
+const TAR_TIPO = '@tarefa';
+function tarEhTarefa(id) {
+  const p = (BL.meta.get(id) || {}).p || {};
+  for (const k of Object.keys(p)) if (fold(k).trim() === 'tipo de nota') {
+    const v = p[k];
+    return (Array.isArray(v) ? v : [v]).some(x => fold(String(x ?? '').replace(/\[\[|\]\]/g, '').split('|')[0]).trim() === TAR_TIPO);
+  }
+  return false;
+}
+const tarIds = () => IX.notes.filter(n => !n.base && tarEhTarefa(n.id)).map(n => n.id);
+// Notas a reler para atualizar o painel: as que já constam como tarefa e as que seguem a convenção do ! no nome.
+const tarCandidatas = () => IX.notes.filter(n => !n.base && (n.name.startsWith('!') || tarEhTarefa(n.id))).map(n => n.id);
 const tarTexto = v => (Array.isArray(v) ? v[0] : v) == null ? '' : String(Array.isArray(v) ? v[0] : v);
 function tarStatus(v) {
   const t = fold(tarTexto(v).replace(/\[\[|\]\]/g, '').split('|')[0]);
@@ -1409,7 +1420,7 @@ const tarBR = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.
 function tarInfo(id) {
   const p = (BL.meta.get(id) || {}).p || {};
   const nm = (IX.items.get(id) || {}).n || '';
-  return { id, nome: nm.replace(/\.md$/i, '').replace(/^!\s*/, ''), st: tarStatus(p[TAR_PROP]), venc: tarData(p[TAR_VENC]), conc: tarData(p[TAR_CONC]) };
+  return { id, nome: nm.replace(/\.md$/i, ''), st: tarStatus(p[TAR_PROP]), venc: tarData(p[TAR_VENC]), conc: tarData(p[TAR_CONC]) };
 }
 function tarLi(t) {
   const hoje = tarHoje();
@@ -1418,7 +1429,7 @@ function tarLi(t) {
 }
 function tarHTML() {
   const ts = tarIds().map(tarInfo);
-  if (!ts.length) return `<p class="muted">Nenhuma tarefa na pasta ${esc(TAR_PASTA)}.</p>`;
+  if (!ts.length) return `<p class="muted">${tarRefresh ? 'Procurando tarefas…' : 'Nenhuma nota com Tipo de nota @Tarefa.'}</p>`;
   const abertas = ts.filter(t => t.st === 'a').sort((a, b) => (a.venc || '9999') .localeCompare(b.venc || '9999') || a.nome.localeCompare(b.nome, 'pt-BR'));
   const feitas = ts.filter(t => t.st !== 'a').sort((a, b) => (b.conc || '').localeCompare(a.conc || '') || a.nome.localeCompare(b.nome, 'pt-BR'));
   const aviso = canWrite() ? '' : '<p class="muted">Para marcar tarefas, ative a edição de notas em <a href="#/config">Configurações</a>.</p>';
@@ -1445,7 +1456,7 @@ async function tarShow(box) {
   pinta();
   if (!navigator.onLine || tarRefresh) return;
   // relê as notas de tarefa para mostrar o status atual (o índice pode estar defasado)
-  const ids = tarIds();
+  const ids = tarCandidatas();
   if (!ids.length) return;
   const st = document.createElement('p'); st.className = 'muted'; st.textContent = 'Atualizando as tarefas…'; box.appendChild(st);
   const q = ids.slice(), um = async () => { while (q.length) { const id = q.shift(); try { const txt = await g('/me/drive/items/' + encodeURIComponent(id) + '/content', { text: true }); idb.set('note:' + id, txt).catch(() => { }); blNoteRead(id, txt); } catch (e) { if (e instanceof Redirecting) throw e; } } };
