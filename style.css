@@ -89,7 +89,7 @@ body.page-tools:not(.tools-on) .notepath,body.page-tools:not(.tools-on) .offbar,
 .alias{color:var(--muted);font-size:.9em}
 .searchrow{display:flex;gap:6px;align-items:center}.searchrow input{flex:1}
 .calbtn{margin:0;padding:8px 10px;font-size:18px}
-.homebtns{display:flex;gap:6px;margin:10px 0 4px}.homebtns .btn{flex:1 1 0;min-width:0;margin:0;padding:10px 4px;font-size:clamp(13px,3.7vw,16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.homebtns .btn.on{background:var(--accent);color:#fff}
+.homebtns{display:flex;gap:6px;margin:10px 0 4px}.homebtns .btn{flex:1 1 0;min-width:0;margin:0;padding:8px 4px;font-size:clamp(13px,3.7vw,15px);display:flex;flex-direction:column;align-items:center;gap:2px;line-height:1.2}.homebtns .btn .bi{font-size:1.4em;line-height:1}.homebtns .btn .bt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.homebtns .btn.on{background:var(--accent);color:#fff}
 /* Calendário do mês (reprodução do plugin calendario-mes) */
 .calendario-mes{display:inline-block;margin:.25em 0;font-size:14px;line-height:1.2}
 .calendario-mes table{border-collapse:collapse;margin:0;width:auto;border:1px solid var(--line);border-radius:6px}

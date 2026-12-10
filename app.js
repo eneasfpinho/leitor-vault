@@ -1689,7 +1689,7 @@ function viewHome(focus) {
     <div id="calbox" ${LS.get('calOpen', false) ? '' : 'hidden'}></div>
     <ul class="list" id="res"></ul>
     <div id="home-extra">
-      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false">⭐ Favoritos</button><button class="btn sec" id="recbtn" aria-expanded="false">🕘 Recentes</button><button class="btn sec" id="tarbtn" aria-expanded="false">☑ Tarefas</button></div>
+      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false"><span class="bi">⭐</span><span class="bt">Favoritos</span></button><button class="btn sec" id="recbtn" aria-expanded="false"><span class="bi">🕘</span><span class="bt">Recentes</span></button><button class="btn sec" id="tarbtn" aria-expanded="false"><span class="bi">☑</span><span class="bt">Tarefas</span></button></div>
       <div id="bm" hidden></div>
       <div id="tarbox" hidden></div>
       <div id="recbox" hidden>${recent.length ? `<h2 class="sec">Abertas recentemente</h2><ul class="list">${recent.map(id => noteLi(id)).join('')}</ul>` : '<p class="muted">Nenhuma nota aberta recentemente.</p>'}</div>
