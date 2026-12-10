@@ -1391,6 +1391,90 @@ function toast(msg) {
   t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2500);
 }
 
+/* ---------- Tarefas (notas da pasta de tarefas do plugin Tarefas, Obsidian e Todoist) ----------
+   O botão Tarefas da página inicial lista todas as notas de tarefa. Marcar a caixa grava na nota
+   "Status da tarefa": "[[@Tarefa @Concluída]]" (e a Data de conclusão, se vazia); desmarcar volta a "em aberto". */
+const TAR_PASTA = '900 Não publicável/Tarefas';
+const TAR_CONCLUIDA = '[[@Tarefa @Concluída]]';
+const TAR_PROP = 'Status da tarefa', TAR_CONC = 'Data de conclusão', TAR_VENC = 'Vencimento';
+const tarIds = () => { const pre = norm(TAR_PASTA) + '/'; return IX.notes.filter(n => !n.base && norm(n.path).startsWith(pre)).map(n => n.id); };
+const tarTexto = v => (Array.isArray(v) ? v[0] : v) == null ? '' : String(Array.isArray(v) ? v[0] : v);
+function tarStatus(v) {
+  const t = fold(tarTexto(v).replace(/\[\[|\]\]/g, '').split('|')[0]);
+  return /conclu/.test(t) ? 'c' : /cancel/.test(t) ? 'x' : 'a';
+}
+const tarData = v => { if (v instanceof Date) return isNaN(v) ? '' : v.toISOString().slice(0, 10); const m = /^(\d{4}-\d{2}-\d{2})/.exec(tarTexto(v)); return m ? m[1] : ''; };
+const tarHoje = () => { const h = new Date(); return h.getFullYear() + '-' + String(h.getMonth() + 1).padStart(2, '0') + '-' + String(h.getDate()).padStart(2, '0'); };
+const tarBR = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4) : '';
+function tarInfo(id) {
+  const p = (BL.meta.get(id) || {}).p || {};
+  const nm = (IX.items.get(id) || {}).n || '';
+  return { id, nome: nm.replace(/\.md$/i, '').replace(/^!\s*/, ''), st: tarStatus(p[TAR_PROP]), venc: tarData(p[TAR_VENC]), conc: tarData(p[TAR_CONC]) };
+}
+function tarLi(t) {
+  const hoje = tarHoje();
+  const extra = t.st === 'a' ? (t.venc ? `<span class="tar-venc${t.venc < hoje ? ' atraso' : ''}">vence ${tarBR(t.venc)}</span>` : '') : (t.conc ? `<span class="tar-venc">${t.st === 'c' ? 'concluída' : 'cancelada'} em ${tarBR(t.conc)}</span>` : (t.st === 'x' ? '<span class="tar-venc">cancelada</span>' : ''));
+  return `<li class="tar tar-${t.st}"><input type="checkbox" data-tar="${esc(t.id)}" ${t.st !== 'a' ? 'checked' : ''} ${t.st === 'x' ? 'disabled' : ''} aria-label="Concluir"><a href="${noteHref(t.id)}">${esc(t.nome)}${extra}</a></li>`;
+}
+function tarHTML() {
+  const ts = tarIds().map(tarInfo);
+  if (!ts.length) return `<p class="muted">Nenhuma tarefa na pasta ${esc(TAR_PASTA)}.</p>`;
+  const abertas = ts.filter(t => t.st === 'a').sort((a, b) => (a.venc || '9999') .localeCompare(b.venc || '9999') || a.nome.localeCompare(b.nome, 'pt-BR'));
+  const feitas = ts.filter(t => t.st !== 'a').sort((a, b) => (b.conc || '').localeCompare(a.conc || '') || a.nome.localeCompare(b.nome, 'pt-BR'));
+  const aviso = canWrite() ? '' : '<p class="muted">Para marcar tarefas, ative a edição de notas em <a href="#/config">Configurações</a>.</p>';
+  return `<h2 class="sec">Tarefas em aberto (${abertas.length})</h2>${aviso}
+    <ul class="list tarlist">${abertas.map(tarLi).join('') || '<li class="muted" style="padding:10px 4px">Nenhuma tarefa em aberto.</li>'}</ul>
+    ${feitas.length ? `<details class="tarfeitas"><summary>Concluídas e canceladas (${feitas.length})</summary><ul class="list tarlist">${feitas.map(tarLi).join('')}</ul></details>` : ''}`;
+}
+// Troca (ou cria) uma propriedade no frontmatter, removendo os itens de lista que ela tinha.
+function fmSet(txt, key, val) {
+  const eol = txt.includes('\r\n') ? '\r\n' : '\n';
+  const m = /^(﻿?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(txt);
+  const linha = key + ': ' + val;
+  if (!m) return '---' + eol + linha + eol + '---' + eol + txt;
+  const L = m[2].split(/\r?\n/), re = new RegExp('^' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:');
+  const i = L.findIndex(l => re.test(l));
+  if (i < 0) L.push(linha);
+  else { let j = i + 1; while (j < L.length && /^\s*-(\s|$)/.test(L[j])) j++; L.splice(i, j - i, linha); }
+  return m[1] + L.join(eol) + m[3] + txt.slice(m[0].length);
+}
+function fmGet(txt, key) { const { fm } = splitFM(txt); if (fm == null) return undefined; try { const y = jsyaml.load(fm, { schema: jsyaml.CORE_SCHEMA }); return y && y[key]; } catch { return undefined; } }
+let tarRefresh = null;
+async function tarShow(box) {
+  const pinta = () => { if (!box.isConnected) return; const o = (box.querySelector('details.tarfeitas') || {}).open; box.innerHTML = tarHTML(); if (o) box.querySelector('details.tarfeitas').open = true; tarWire(box); };
+  pinta();
+  if (!navigator.onLine || tarRefresh) return;
+  // relê as notas de tarefa para mostrar o status atual (o índice pode estar defasado)
+  const ids = tarIds();
+  if (!ids.length) return;
+  const st = document.createElement('p'); st.className = 'muted'; st.textContent = 'Atualizando as tarefas…'; box.appendChild(st);
+  const q = ids.slice(), um = async () => { while (q.length) { const id = q.shift(); try { const txt = await g('/me/drive/items/' + encodeURIComponent(id) + '/content', { text: true }); idb.set('note:' + id, txt).catch(() => { }); blNoteRead(id, txt); } catch (e) { if (e instanceof Redirecting) throw e; } } };
+  tarRefresh = Promise.all([um(), um(), um(), um()])
+    .catch(() => { }).finally(() => { tarRefresh = null; pinta(); });
+}
+function tarWire(box) {
+  box.querySelectorAll('input[data-tar]').forEach(b => {
+    if (b.disabled) return;
+    if (!canWrite()) { b.addEventListener('click', ev => { ev.preventDefault(); toast('Ative a edição de notas em Configurações para marcar tarefas.'); }); return; }
+    b.addEventListener('change', async () => {
+      const id = b.dataset.tar, want = b.checked;
+      b.disabled = true;
+      try {
+        const out = await modifyNote(id, txt => {
+          let t = fmSet(txt, TAR_PROP, want ? '"' + TAR_CONCLUIDA + '"' : 'em aberto');
+          if (want && !tarData(fmGet(t, TAR_CONC))) t = fmSet(t, TAR_CONC, tarHoje());
+          if (!want) t = fmSet(t, TAR_CONC, '');
+          return t;
+        });
+        if (out != null) blNoteRead(id, out);
+        toast(want ? 'Tarefa concluída.' : 'Tarefa reaberta.');
+      } catch (e) { if (e instanceof Redirecting) return; b.checked = !want; alert(e.message); }
+      b.disabled = false;
+      tarShow(box);
+    });
+  });
+}
+
 /* ---------- Favoritos (plugin Favoritos/Bookmarks do Obsidian) ---------- */
 function childByName(parentId, name) {
   for (const [id, it] of IX.items) if (it.p === parentId && it.n.toLowerCase() === name.toLowerCase()) return id;
@@ -1605,8 +1689,9 @@ function viewHome(focus) {
     <div id="calbox" ${LS.get('calOpen', false) ? '' : 'hidden'}></div>
     <ul class="list" id="res"></ul>
     <div id="home-extra">
-      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false">⭐ Favoritos</button><button class="btn sec" id="recbtn" aria-expanded="false">🕘 Recentes</button></div>
+      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false">⭐ Favoritos</button><button class="btn sec" id="recbtn" aria-expanded="false">🕘 Recentes</button><button class="btn sec" id="tarbtn" aria-expanded="false">☑ Tarefas</button></div>
       <div id="bm" hidden></div>
+      <div id="tarbox" hidden></div>
       <div id="recbox" hidden>${recent.length ? `<h2 class="sec">Abertas recentemente</h2><ul class="list">${recent.map(id => noteLi(id)).join('')}</ul>` : '<p class="muted">Nenhuma nota aberta recentemente.</p>'}</div>
       <h2 class="sec">Vault</h2>
       <ul class="list">
@@ -1620,14 +1705,16 @@ function viewHome(focus) {
   const calbox = $('#calbox');
   if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName);
   $('#calbtn').onclick = () => { calbox.hidden = !calbox.hidden; LS.set('calOpen', !calbox.hidden); if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName); };
-  const bmbox = $('#bm'), recbox = $('#recbox'), bmbtn = $('#bmbtn'), recbtn = $('#recbtn');
-  const toggleList = (box, btn, other, otherBtn) => {
-    const abrir = box.hidden;
-    box.hidden = !abrir; btn.classList.toggle('on', abrir); btn.setAttribute('aria-expanded', abrir);
-    if (abrir) { other.hidden = true; otherBtn.classList.remove('on'); otherBtn.setAttribute('aria-expanded', false); }
+  const pares = [[$('#bm'), $('#bmbtn')], [$('#recbox'), $('#recbtn')], [$('#tarbox'), $('#tarbtn')]];
+  const toggleList = k => {
+    const [box, btn] = pares[k], abrir = box.hidden;
+    pares.forEach(([b, t], j) => { const on = j === k && abrir; b.hidden = !on; t.classList.toggle('on', on); t.setAttribute('aria-expanded', on); });
+    sessionStorage.setItem('vl_homebox', abrir ? String(k) : '');
+    if (abrir && k === 2) tarShow(box);
   };
-  bmbtn.onclick = () => toggleList(bmbox, bmbtn, recbox, recbtn);
-  recbtn.onclick = () => toggleList(recbox, recbtn, bmbox, bmbtn);
+  pares.forEach(([, btn], k) => { btn.onclick = () => toggleList(k); });
+  const aberta = sessionStorage.getItem('vl_homebox');
+  if (aberta) toggleList(+aberta);
   bmLoad(false).then(showBm).then(() => navigator.onLine ? bmLoad(true).then(showBm) : null).catch(() => { });
   const saved = sessionStorage.getItem('vl_q') || '';
   const run = () => {
@@ -1830,7 +1917,6 @@ document.addEventListener('click', ev => {
 });
 $('#btnHome').onclick = () => { sessionStorage.removeItem('vl_q'); location.hash = '#/'; if (location.hash === '#/') route(); };
 $('#btnTools').onclick = () => { document.body.classList.toggle('tools-on'); if (document.body.classList.contains('tools-on')) window.scrollTo(0, 0); };
-$('#btnConfig').onclick = () => { location.hash = '#/config'; };
 function applyTheme() {
   const t = LS.get('theme', 'auto'), d = document.documentElement.dataset;
   if (t === 'auto') delete d.theme; else d.theme = t;

@@ -55,7 +55,6 @@ details.fm pre{white-space:pre-wrap;background:var(--code);padding:8px;border-ra
 .offbar{margin:2px 0 8px}
 .offbar select{font-size:14px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);max-width:100%}
 .offinfo{font-size:12px;margin-top:2px}
-#btnConfig{font-size:18px}
 html[data-tsize=p] body{font-size:15px}html[data-tsize=g] body{font-size:19px}
 html[data-hsize=p] .note h1{font-size:1.35em}html[data-hsize=p] .note h2{font-size:1.2em}html[data-hsize=p] .note h3{font-size:1.08em}html[data-hsize=p] .note h4,html[data-hsize=p] .note h5,html[data-hsize=p] .note h6{font-size:1em}
 html[data-hsize=m] .note h1{font-size:1.65em}html[data-hsize=m] .note h2{font-size:1.35em}html[data-hsize=m] .note h3{font-size:1.15em}html[data-hsize=m] .note h4,html[data-hsize=m] .note h5,html[data-hsize=m] .note h6{font-size:1em}
@@ -160,3 +159,8 @@ body.vw-on{overflow:hidden}
 .bficha-t{border-collapse:collapse;width:100%;font-size:14px}
 .bficha-t th,.bficha-t td{border:1px solid var(--line);padding:4px 8px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
 .bficha-t th{background:var(--soft);width:35%;font-weight:600}
+
+.tarlist li.tar{display:flex;align-items:center;gap:10px}.tarlist li.tar input{width:22px;height:22px;flex:none;margin:0 0 0 4px;accent-color:var(--accent)}.tarlist li.tar a{flex:1;min-width:0}
+.tarlist .tar-venc{display:block;font-size:12px;color:var(--muted)}.tarlist .tar-venc.atraso{color:#c0392b}
+.tarlist li.tar-c a,.tarlist li.tar-x a{color:var(--muted);text-decoration:line-through}
+.tarfeitas summary{padding:10px 4px;color:var(--muted);cursor:pointer}
