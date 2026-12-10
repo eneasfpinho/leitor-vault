@@ -1311,15 +1311,18 @@ function wireTasks(art, id, raw) {
       const want = b.checked;
       b.disabled = true;
       try {
-        await modifyNote(id, txt => {
+        const out = await modifyNote(id, txt => {
           const eol = txt.includes('\r\n') ? '\r\n' : '\n';
           const L = txt.split(/\r?\n/);
           let at = L[ln] === expected ? ln : -1;
           if (at < 0) { const hits = L.map((l, j) => l === expected ? j : -1).filter(j => j >= 0); if (hits.length === 1) at = hits[0]; }
           if (at < 0) throw new Error('A nota foi alterada em outro lugar. Ela será recarregada; tente de novo.');
           L[at] = L[at].replace(TASK, (m0, a, c, z) => a + (want ? 'x' : ' ') + z);
-          return L.join(eol);
+          // nota recorrente: a caixa marcada é uma ocorrência; acerta as próximas e o Vencimento
+          const t2 = L.join(eol), r = recAplicar(t2);
+          return r ? r.txt : t2;
         });
+        if (out != null && recRegra(fmGet(out, 'Recorrência'))) { const tid = String(fmGet(out, 'ID Todoist') ?? '').trim(); if (tid) tdStatus(tid, 'd:' + tarData(fmGet(out, TAR_VENC))); }
         toast(want ? 'Item marcado.' : 'Item desmarcado.');
         currentNote = null; viewNote(id);
       } catch (e) {
@@ -1391,18 +1394,106 @@ function toast(msg) {
   t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2500);
 }
 
+/* ---------- Recorrência (mesmo código no plugin Tarefas e no Leitor do Vault) ----------
+   A tarefa recorrente tem a propriedade "Recorrência" (regra) e "Datas da recorrência" (datas escolhidas no
+   calendário). No corpo, a seção "## Recorrências" recebe aos poucos uma caixa para cada ocorrência, com Valor
+   e Comprovante; a caixa marcada ganha "Feito em". O Vencimento é sempre a primeira ocorrência não feita. */
+const REC_N = 3; // caixas em aberto exibidas no corpo
+const REC_PASSO = { semanal: [0, 7], quinzenal: [0, 14], mensal: [1, 0], bimestral: [2, 0], trimestral: [3, 0], semestral: [6, 0], anual: [12, 0] };
+const REC_TITULO = '## Recorrências';
+const recISO = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const recBR = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4);
+const recDeBR = br => br.slice(6, 10) + '-' + br.slice(3, 5) + '-' + br.slice(0, 2);
+function recRegra(v) { const t = String((Array.isArray(v) ? v[0] : v) || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); return t && t !== 'nenhuma' ? t : ''; }
+function recDatas(v) { return [...new Set((v == null ? [] : Array.isArray(v) ? v : [v]).map(x => { if (x instanceof Date) return isNaN(x) ? '' : x.toISOString().slice(0, 10); const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(x)); return m ? m[1] : ''; }).filter(Boolean))].sort(); }
+// i-ésima data da regra a partir da âncora (calculada sempre da âncora, para o dia 31 não "escorregar")
+function recEnesima(ancora, regra, i) {
+  const p = REC_PASSO[regra]; if (!p) return null;
+  const [a, m, d] = ancora.split('-').map(Number);
+  if (p[1]) { const x = new Date(a, m - 1, d + p[1] * i); return recISO(x); }
+  const mes = m - 1 + p[0] * i, ult = new Date(a, mes + 1, 0).getDate();
+  return recISO(new Date(a, mes, Math.min(d, ult)));
+}
+// datas da regra de "ancora" até "ate" (inclusive)
+function recSerie(ancora, regra, ate) { const out = []; if (!REC_PASSO[regra]) return out; for (let i = 0; i < 1000; i++) { const x = recEnesima(ancora, regra, i); if (x > ate) break; out.push(x); } return out; }
+function recMais12(hoje) { const [a, m, d] = hoje.split('-').map(Number); return recISO(new Date(a + 1, m - 1, d)); }
+const REC_LINHA = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(\d{2}\/\d{2}\/\d{4})(.*)$/;
+// processa o texto da nota; devolve { txt, venc, datas }
+function recProcessar(txt, hoje, regra, datas) {
+  const eol = txt.includes('\r\n') ? '\r\n' : '\n';
+  const fmM = /^﻿?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(txt);
+  const cab = fmM ? fmM[0] : '', corpo = txt.slice(cab.length);
+  const L = corpo.split(/\r?\n/);
+  let ini = L.findIndex(l => /^##\s+Recorr[eê]ncias\s*$/i.test(l));
+  // regra: o plano cobre sempre os próximos 12 meses
+  datas = recDatas(datas);
+  if (REC_PASSO[regra] && datas.length) {
+    // continua a partir da última data; nas regras por mês, usa o maior dia das últimas datas (31 não vira 28)
+    const ult = datas[datas.length - 1];
+    const anc = REC_PASSO[regra][0] ? ult.slice(0, 8) + String(Math.max(...datas.slice(-3).map(x => +x.slice(8)))).padStart(2, '0') : ult;
+    for (const x of recSerie(anc, regra, recMais12(hoje))) if (x > ult && !datas.includes(x)) datas.push(x);
+    datas.sort();
+  }
+  let fim = L.length, linhas = [], outras = [];
+  if (ini >= 0) {
+    for (let j = ini + 1; j < L.length; j++) if (/^#{1,2}\s/.test(L[j])) { fim = j; break; }
+    for (let j = ini + 1; j < fim; j++) {
+      const m = REC_LINHA.exec(L[j]);
+      if (m) linhas.push({ iso: recDeBR(m[4]), feita: m[2] !== ' ', m }); else if (L[j].trim()) outras.push(L[j]);
+    }
+  }
+  const feitas = new Set(linhas.filter(x => x.feita).map(x => x.iso));
+  // caixas em aberto de datas tiradas do calendário saem; as feitas ficam como registro
+  linhas = linhas.filter(x => x.feita || datas.includes(x.iso));
+  const plano = datas.filter(x => !feitas.has(x));
+  const presentes = new Set(linhas.map(x => x.iso));
+  for (const x of plano.slice(0, REC_N)) if (!presentes.has(x)) { linhas.push({ iso: x, feita: false, nova: true }); presentes.add(x); }
+  const sai = linhas.sort((a, b) => a.iso.localeCompare(b.iso)).map(x => {
+    if (x.nova) return '- [ ] ' + recBR(x.iso) + ' · Valor: · Comprovante:';
+    let resto = x.m[5].replace(/\s*·\s*Feito em \d{2}\/\d{2}\/\d{4}\s*$/, '');
+    if (x.feita) resto += ' · Feito em ' + recBR(hoje);
+    if (x.feita && /Feito em \d{2}\/\d{2}\/\d{4}/.test(x.m[5])) resto = x.m[5];
+    return x.m[1] + x.m[2] + x.m[3] + x.m[4] + resto;
+  });
+  const secao = [REC_TITULO, ...sai, ...outras];
+  let novo;
+  if (ini >= 0) novo = [...L.slice(0, ini), ...secao, ...(fim < L.length ? [''] : []), ...L.slice(fim)];
+  else { const base = L.slice(); while (base.length && !base[base.length - 1].trim()) base.pop(); novo = [...base, '', ...secao, '']; }
+  if (ini >= 0 && fim === L.length && novo[novo.length - 1] !== '') novo.push('');
+  const aberta = linhas.filter(x => !x.feita).map(x => x.iso).sort()[0] || plano[0] || '';
+  return { txt: cab + novo.join(eol), venc: aberta, datas };
+}
+// marca como feita a ocorrência da data (ou a primeira em aberto)
+function recMarcar(txt, iso) {
+  const eol = txt.includes('\r\n') ? '\r\n' : '\n', L = txt.split(/\r?\n/);
+  let alvo = -1, primeira = -1, dentro = false;
+  for (let j = 0; j < L.length; j++) {
+    if (/^##\s+Recorr[eê]ncias\s*$/i.test(L[j])) { dentro = true; continue; }
+    if (dentro && /^#{1,2}\s/.test(L[j])) break;
+    const m = dentro && REC_LINHA.exec(L[j]);
+    if (m && m[2] === ' ') { if (primeira < 0) primeira = j; if (recDeBR(m[4]) === iso) { alvo = j; break; } }
+  }
+  const j = alvo >= 0 ? alvo : primeira; if (j < 0) return txt;
+  L[j] = L[j].replace(REC_LINHA, (s, a, b, c, d, e) => a + 'x' + c + d + e);
+  return L.join(eol);
+}
+
 /* ---------- Tarefas (notas da pasta de tarefas do plugin Tarefas, Obsidian e Todoist) ----------
    O botão Tarefas da página inicial lista todas as notas com Tipo de nota [[@Tarefa]]. Marcar a caixa grava na nota
    "Status da tarefa": "[[@Tarefa @Concluída]]" (e a Data de conclusão, se vazia); desmarcar volta a "em aberto". */
 const TAR_CONCLUIDA = '[[@Tarefa @Concluída]]';
 const TAR_PROP = 'Status da tarefa', TAR_CONC = 'Data de conclusão', TAR_VENC = 'Vencimento';
-// Tarefa é a nota cuja propriedade "Tipo de nota" contém o link [[@Tarefa]] (o prefixo ! no nome é só convenção).
+// Tarefa é a nota cuja propriedade "Tipo de nota" contém o link [[@Tarefa]] (o prefixo ! no nome é só convenção);
+// as concluídas e canceladas pelo plugin (Tipo de nota Concluída ou Cancelada) entram no grupo fechado.
 const TAR_TIPO = '@tarefa';
 function tarEhTarefa(id) {
   const p = (BL.meta.get(id) || {}).p || {};
   for (const k of Object.keys(p)) if (fold(k).trim() === 'tipo de nota') {
     const v = p[k];
-    return (Array.isArray(v) ? v : [v]).some(x => fold(String(x ?? '').replace(/\[\[|\]\]/g, '').split('|')[0]).trim() === TAR_TIPO);
+    const tipos = (Array.isArray(v) ? v : [v]).map(x => fold(String(x ?? '').replace(/\[\[|\]\]/g, '').split('|')[0]).trim());
+    if (tipos.includes(TAR_TIPO)) return true;
+    // tarefas já processadas pelo plugin Tarefas: Tipo de nota Concluída ou Cancelada, com Status da tarefa
+    return Object.keys(p).some(k2 => fold(k2).trim() === 'status da tarefa') && tipos.some(t => /^(concluida|cancelada)$/.test(t.replace(/^@\s*/, '')));
   }
   return false;
 }
@@ -1423,12 +1514,12 @@ const tarBR = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.
 function tarInfo(id) {
   const p = (BL.meta.get(id) || {}).p || {};
   const nm = (IX.items.get(id) || {}).n || '';
-  return { id, nome: nm.replace(/\.md$/i, ''), st: tarStatus(p[TAR_PROP]), venc: tarData(p[TAR_VENC]), conc: tarData(p[TAR_CONC]) };
+  return { id, nome: nm.replace(/\.md$/i, ''), st: tarStatus(p[TAR_PROP]), venc: tarData(p[TAR_VENC]), conc: tarData(p[TAR_CONC]), rec: !!recRegra(p['Recorrência']) };
 }
 function tarLi(t) {
   const hoje = tarHoje();
   const extra = t.st === 'a' ? (t.venc ? `<span class="tar-venc${t.venc < hoje ? ' atraso' : ''}">vence ${tarBR(t.venc)}</span>` : '') : (t.conc ? `<span class="tar-venc">${t.st === 'c' ? 'concluída' : 'cancelada'} em ${tarBR(t.conc)}</span>` : (t.st === 'x' ? '<span class="tar-venc">cancelada</span>' : ''));
-  return `<li class="tar tar-${t.st}"><input type="checkbox" data-tar="${esc(t.id)}" ${t.st !== 'a' ? 'checked' : ''} ${t.st === 'x' ? 'disabled' : ''} aria-label="Concluir"><a href="${noteHref(t.id)}">${esc(t.nome)}${extra}</a></li>`;
+  return `<li class="tar tar-${t.st}"><input type="checkbox" data-tar="${esc(t.id)}" ${t.st !== 'a' ? 'checked' : ''} ${t.st === 'x' ? 'disabled' : ''} aria-label="${t.rec && t.st === 'a' ? 'Registrar a ocorrência' : 'Concluir'}"><a href="${noteHref(t.id)}">${t.rec ? '<span title="Tarefa recorrente">🔁 </span>' : ''}${esc(t.nome)}${extra}</a></li>`;
 }
 function tarHTML() {
   const ts = tarIds().map(tarInfo);
@@ -1444,7 +1535,7 @@ function tarHTML() {
 function fmSet(txt, key, val) {
   const eol = txt.includes('\r\n') ? '\r\n' : '\n';
   const m = /^(﻿?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(txt);
-  const linha = key + ': ' + val;
+  const linha = String(val).startsWith('\n') ? key + ':' + String(val).replace(/\n/g, eol) : key + ': ' + val;
   if (!m) return '---' + eol + linha + eol + '---' + eol + txt;
   const L = m[2].split(/\r?\n/), re = new RegExp('^' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:');
   const i = L.findIndex(l => re.test(l));
@@ -1453,20 +1544,31 @@ function fmSet(txt, key, val) {
   return m[1] + L.join(eol) + m[3] + txt.slice(m[0].length);
 }
 function fmGet(txt, key) { const { fm } = splitFM(txt); if (fm == null) return undefined; try { const y = jsyaml.load(fm, { schema: jsyaml.CORE_SCHEMA }); return y && y[key]; } catch { return undefined; } }
+const TAR_TIPO_LINHAS = '\n  - "[[@Tarefa]]"';
+function tarReabrirTxt(txt) { let t = fmSet(txt, TAR_PROP, 'em aberto'); t = fmSet(t, TAR_CONC, ''); return fmSet(t, 'Tipo de nota', TAR_TIPO_LINHAS); }
+// processa a recorrência da nota; devolve o texto novo e o vencimento (ou null, se a nota não é recorrente)
+function recAplicar(txt, feito) {
+  const regra = recRegra(fmGet(txt, 'Recorrência'));
+  if (!regra || tarStatus(fmGet(txt, TAR_PROP)) !== 'a') return null;
+  const antes = recDatas(fmGet(txt, 'Datas da recorrência'));
+  const r = recProcessar(txt, feito || tarHoje(), regra, antes);
+  let t = r.txt;
+  if (r.venc !== tarData(fmGet(t, TAR_VENC))) t = fmSet(t, TAR_VENC, r.venc);
+  if (r.datas.length && JSON.stringify(r.datas) !== JSON.stringify(antes)) t = fmSet(t, 'Datas da recorrência', '\n' + r.datas.map(x => '  - ' + x).join('\n'));
+  return { txt: t, venc: r.venc };
+}
 let tarRefresh = null;
 async function tarShow(box) {
   const pinta = () => { if (!box.isConnected) return; const o = (box.querySelector('details.tarfeitas') || {}).open; box.innerHTML = tarHTML(); if (o) box.querySelector('details.tarfeitas').open = true; tarWire(box); };
   pinta();
   if (!navigator.onLine || tarRefresh) return;
-  await tdImport(true).catch(() => { });
-  pinta();
   // relê as notas de tarefa para mostrar o status atual (o índice pode estar defasado)
   const ids = tarCandidatas();
   if (!ids.length) return;
   const st = document.createElement('p'); st.className = 'muted'; st.textContent = 'Atualizando as tarefas…'; box.appendChild(st);
   const q = ids.slice(), um = async () => { while (q.length) { const id = q.shift(); try { const txt = await g('/me/drive/items/' + encodeURIComponent(id) + '/content', { text: true }); idb.set('note:' + id, txt).catch(() => { }); blNoteRead(id, txt); } catch (e) { if (e instanceof Redirecting) throw e; } } };
   tarRefresh = Promise.all([um(), um(), um(), um()])
-    .catch(() => { }).finally(() => { tarRefresh = null; pinta(); });
+    .catch(() => { }).then(() => tdImport(true)).catch(() => { }).finally(() => { tarRefresh = null; pinta(); });
 }
 function tarWire(box) {
   box.querySelectorAll('input[data-tar]').forEach(b => {
@@ -1475,14 +1577,23 @@ function tarWire(box) {
     b.addEventListener('change', async () => {
       const id = b.dataset.tar, want = b.checked;
       b.disabled = true;
+      if (want && tarInfo(id).rec) {
+        try {
+          let venc = '';
+          const out = await modifyNote(id, txt => { const r = recAplicar(recMarcar(txt, tarData(fmGet(txt, TAR_VENC))), tarHoje()); if (!r) return null; venc = r.venc; return r.txt; });
+          if (out != null) { blNoteRead(id, out); const tid = String(fmGet(out, 'ID Todoist') ?? '').trim(); if (tid) tdStatus(tid, 'd:' + venc); }
+          toast(venc ? 'Ocorrência registrada. Próxima: ' + tarBR(venc) + '.' : 'Ocorrência registrada.');
+        } catch (e) { if (!(e instanceof Redirecting)) alert(e.message); }
+        b.disabled = false; tarShow(box); return;
+      }
       try {
         const out = await modifyNote(id, txt => {
           let t = fmSet(txt, TAR_PROP, want ? '"' + TAR_CONCLUIDA + '"' : 'em aberto');
           if (want && !tarData(fmGet(t, TAR_CONC))) t = fmSet(t, TAR_CONC, tarHoje());
-          if (!want) t = fmSet(t, TAR_CONC, '');
+          if (!want) t = tarReabrirTxt(t);
           return t;
         });
-        if (out != null) blNoteRead(id, out);
+        if (out != null) { blNoteRead(id, out); const tid = String(fmGet(out, 'ID Todoist') ?? '').trim(); if (tid) tdStatus(tid, want ? 'c' : 'a'); }
         toast(want ? 'Tarefa concluída.' : 'Tarefa reaberta.');
       } catch (e) { if (e instanceof Redirecting) return; b.checked = !want; alert(e.message); }
       b.disabled = false;
@@ -1497,7 +1608,36 @@ function tarWire(box) {
    o plugin reconhece a nota pelo ID, completa etiquetas, projetos e pessoas e não cria outra. */
 const TD_CFG = '.obsidian/plugins/tarefas-obsidian-todoist/data.json';
 const TD_API = 'https://api.todoist.com/api/v1';
-let tdBusy = null;
+let tdBusy = null, tdCfgCache = null;
+async function tdCfg() {
+  if (tdCfgCache && Date.now() - tdCfgCache.t < 300e3) return tdCfgCache.c;
+  const cfgId = IX.byPath.get(norm(TD_CFG));
+  if (!cfgId) return null;
+  const c = JSON.parse(await g('/me/drive/items/' + encodeURIComponent(cfgId) + '/content', { text: true }));
+  tdCfgCache = { c, t: Date.now() }; return c;
+}
+// Concluir ou reabrir no Todoist. Sem conexão, fica pendente e é enviado na próxima vez.
+const tdPend = () => LS.get('tdPend:' + IX.vaultId, {});
+async function tdPost(token, caminho, corpo) {
+  const r = await fetch(TD_API + caminho, { method: 'POST', headers: Object.assign({ Authorization: 'Bearer ' + token }, corpo ? { 'Content-Type': 'application/json' } : {}), body: corpo ? JSON.stringify(corpo) : undefined });
+  if (!r.ok && r.status !== 404) throw new Error('Todoist ' + r.status);
+}
+// v: 'c' concluir, 'a' reabrir, 'd:AAAA-MM-DD' mudar o vencimento, 'r:AAAA-MM-DD' reabrir e mudar o vencimento
+async function tdEnviar(token, id, v) {
+  const t = '/tasks/' + encodeURIComponent(id);
+  if (v === 'c') return tdPost(token, t + '/close');
+  if (v === 'a' || v.startsWith('r:')) await tdPost(token, t + '/reopen');
+  if (v.startsWith('d:') || v.startsWith('r:')) { const d = v.slice(2); await tdPost(token, t, d ? { due_date: d } : { due_string: 'no date' }); }
+}
+async function tdStatus(id, v) {
+  const p = tdPend(); p[id] = v; LS.set('tdPend:' + IX.vaultId, p);
+  try { await tdPendentes(); } catch (e) { console.warn('todoist status', e); }
+}
+async function tdPendentes() {
+  const p = tdPend(); if (!Object.keys(p).length || !navigator.onLine) return;
+  const cfg = await tdCfg(); if (!cfg || !cfg.token) return;
+  for (const [id, v] of Object.entries(p)) { await tdEnviar(cfg.token, id, v); const q = tdPend(); if (q[id] === v) { delete q[id]; LS.set('tdPend:' + IX.vaultId, q); } }
+}
 const tdNomeArquivo = s => String(s).replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
 const tdDoTodoist = s => String(s || '').replace(/＠/g, '@').replace(/＃/g, '#');
 const tdData = v => { const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || '')); return m ? m[1] : ''; };
@@ -1534,16 +1674,40 @@ function tdImport(aviso) {
   if (!aviso && Date.now() - LS.get('tdLast', 0) < 60e3) return Promise.resolve(0);
   tdBusy = (async () => {
     LS.set('tdLast', Date.now());
-    const cfgId = IX.byPath.get(norm(TD_CFG));
-    if (!cfgId) return 0;
-    const cfg = JSON.parse(await g('/me/drive/items/' + encodeURIComponent(cfgId) + '/content', { text: true }));
-    if (!cfg.token) return 0;
+    tdCfgCache = null;
+    const cfg = await tdCfg();
+    if (!cfg || !cfg.token) return 0;
+    await tdPendentes().catch(e => console.warn('todoist status', e));
     const pasta = cfg.pasta || 'Tarefas', fid = folderByPath(pasta);
     if (!fid) return 0;
     const conhecidos = tdIdsConhecidos();
     for (const k of Object.keys(cfg.mapa || {})) conhecidos.add(String(k));
-    const novas = (await tdTarefas(cfg.token)).filter(it => !it.checked && !it.is_deleted && !conhecidos.has(String(it.id)));
-    if (!novas.length) return 0;
+    const ativas = (await tdTarefas(cfg.token)).filter(it => !it.checked && !it.is_deleted);
+    // tarefas reabertas no Todoist: a nota concluída ou cancelada volta a ficar em aberto
+    let reabertas = 0;
+    const pend = tdPend();
+    for (const it of ativas) {
+      const tid = String(it.id); if (pend[tid] || (it.due && it.due.is_recurring)) continue;
+      const nid = tdNotaComId(tid); if (!nid) continue;
+      if (tarStatus(((BL.meta.get(nid) || {}).p || {})[TAR_PROP]) === 'a') continue;
+      const out = await modifyNote(nid, txt => tarStatus(fmGet(txt, TAR_PROP)) === 'a' ? null : tarReabrirTxt(txt));
+      if (out != null) { blNoteRead(nid, out); reabertas++; }
+    }
+    let ocorr = 0;
+    const ativasIds = new Set(ativas.map(it => String(it.id)));
+    for (const [nid, m] of BL.meta) {
+      const pp = (m && m.p) || {}, tid = String(pp['ID Todoist'] ?? '').trim();
+      if (!tid || ativasIds.has(tid) || pend[tid] || !recRegra(pp['Recorrência']) || tarStatus(pp[TAR_PROP]) !== 'a' || !IX.items.has(nid)) continue;
+      let it; try { const r = await fetch(TD_API + '/tasks/' + encodeURIComponent(tid), { headers: { Authorization: 'Bearer ' + cfg.token } }); if (!r.ok) continue; it = await r.json(); } catch { continue; }
+      if (!it || !it.checked || it.is_deleted) continue;
+      let venc = '';
+      const out = await modifyNote(nid, txt => { const r = recAplicar(recMarcar(txt, tarData(fmGet(txt, TAR_VENC))), tdData(it.completed_at) || tarHoje()); if (!r) return null; venc = r.venc; return r.txt; });
+      if (out != null) { blNoteRead(nid, out); await tdStatus(tid, 'r:' + venc); ocorr++; }
+    }
+    if (ocorr) toast(ocorr === 1 ? '1 ocorrência de tarefa recorrente feita no Todoist foi registrada.' : ocorr + ' ocorrências de tarefas recorrentes feitas no Todoist foram registradas.');
+    if (reabertas) toast(reabertas === 1 ? '1 tarefa reaberta no Todoist voltou a ficar em aberto.' : reabertas + ' tarefas reabertas no Todoist voltaram a ficar em aberto.');
+    const novas = ativas.filter(it => !conhecidos.has(String(it.id)));
+    if (!novas.length) return reabertas;
     // as tarefas-mãe antes das filhas
     const ids = new Set(novas.map(i => String(i.id))), ordem = [], visto = new Set();
     const por = it => { if (visto.has(it.id)) return; visto.add(it.id); const p = it.parent_id && ids.has(String(it.parent_id)) ? novas.find(x => String(x.id) === String(it.parent_id)) : null; if (p) por(p); ordem.push(it); };
