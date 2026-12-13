@@ -1740,6 +1740,57 @@ function tdImport(aviso) {
   return tdBusy;
 }
 
+/* ---------- Listas (notas com Tipo de nota [[@Lista]]) ----------
+   O botão Listas da página inicial mostra, em ordem alfabética, as notas cuja propriedade "Tipo de nota"
+   contém @Lista (como link ou como texto). A pasta de modelos fica de fora. */
+const LST_TIPO = '@lista';
+function lstEhLista(id) {
+  const p = (BL.meta.get(id) || {}).p || {};
+  for (const k of Object.keys(p)) if (fold(k).trim() === 'tipo de nota') {
+    const v = p[k];
+    return (Array.isArray(v) ? v : [v]).some(x => fold(String(x ?? '').replace(/\[\[|\]\]/g, '').split('|')[0]).trim() === LST_TIPO);
+  }
+  return false;
+}
+function lstHTML() {
+  const ids = IX.notes.filter(n => !n.base && !tarFora(n) && lstEhLista(n.id)).map(n => n.id);
+  const falta = BL.pending.size ? `<p class="muted">${BL.pending.size.toLocaleString('pt-BR')} ${BL.pending.size === 1 ? 'nota ainda aguarda' : 'notas ainda aguardam'} análise; a relação pode estar incompleta.</p>` : '';
+  if (!ids.length) return `<h2 class="sec">Listas</h2>${falta}<p class="muted">Nenhuma nota com Tipo de nota @Lista.</p>`;
+  return `<h2 class="sec">Listas (${ids.length})</h2>${falta}<ul class="list">${ids.map(id => noteLi(id)).join('')}</ul>`;
+}
+function lstShow(box) {
+  box.innerHTML = lstHTML();
+  // enquanto houver notas em análise, a relação é refeita de tempos em tempos
+  if (BL.pending.size) setTimeout(() => { if (box.isConnected && !box.hidden) lstShow(box); }, 3000);
+}
+
+/* ---------- Alteradas (notas do vault da alteração mais recente para a mais antiga) ----------
+   A data é a da última alteração do arquivo no OneDrive, que registra tanto o que foi alterado no
+   computador (quando o OneDrive sincroniza) quanto o que foi alterado no celular ou na web.
+   Ao abrir o painel com internet, o índice é atualizado antes, para incluir as alterações recentes. */
+let altQtd = 100, altSyncT = 0;
+const altData = m => new Date(m).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+function altHTML() {
+  const ns = IX.notes.map(n => ({ n, m: (IX.items.get(n.id) || {}).m || 0 })).sort((a, b) => b.m - a.m);
+  if (!ns.length) return '<p class="muted">Nenhuma nota no índice.</p>';
+  const li = ({ n, m }) => { const it = IX.items.get(n.id); const href = n.base ? '#/b/' + encodeURIComponent(n.id) : noteHref(n.id);
+    return `<li><a href="${href}">${n.base ? '🗃 ' : ''}${esc(n.name)}<span class="p">${m ? altData(m) + ' · ' : ''}${esc(dirOf(n.path) || '/')}</span></a></li>`; };
+  const mais = ns.length > altQtd ? `<button class="btn sec" id="altmais">Mostrar mais ${Math.min(100, ns.length - altQtd)}</button>` : '';
+  return `<h2 class="sec">Notas alteradas</h2><ul class="list">${ns.slice(0, altQtd).map(li).join('')}</ul>${mais}`;
+}
+function altPinta() {
+  const box = document.getElementById('altbox'); if (!box || box.hidden) return;
+  box.innerHTML = altHTML();
+  const b = box.querySelector('#altmais'); if (b) b.onclick = () => { altQtd += 100; altPinta(); };
+}
+function altShow(box) {
+  altQtd = 100; altPinta();
+  if (!navigator.onLine || Date.now() - altSyncT < 30e3) return;
+  altSyncT = Date.now();
+  const st = document.createElement('p'); st.className = 'muted'; st.textContent = 'Verificando alterações no OneDrive…'; box.prepend(st);
+  ixSync().catch(() => { }).finally(altPinta);
+}
+
 /* ---------- Favoritos (plugin Favoritos/Bookmarks do Obsidian) ---------- */
 function childByName(parentId, name) {
   for (const [id, it] of IX.items) if (it.p === parentId && it.n.toLowerCase() === name.toLowerCase()) return id;
@@ -1954,9 +2005,10 @@ function viewHome(focus) {
     <div id="calbox" ${LS.get('calOpen', false) ? '' : 'hidden'}></div>
     <ul class="list" id="res"></ul>
     <div id="home-extra">
-      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false"><span class="bi">⭐</span><span class="bt">Favoritos</span></button><button class="btn sec" id="recbtn" aria-expanded="false"><span class="bi">🕘</span><span class="bt">Recentes</span></button><button class="btn sec" id="tarbtn" aria-expanded="false"><span class="bi">☑</span><span class="bt">Tarefas</span></button></div>
+      <div class="homebtns"><button class="btn sec" id="bmbtn" aria-expanded="false"><span class="bi">⭐</span><span class="bt">Favoritos</span></button><button class="btn sec" id="recbtn" aria-expanded="false"><span class="bi">🕘</span><span class="bt">Recentes</span></button><button class="btn sec" id="lstbtn" aria-expanded="false"><span class="bi">📋</span><span class="bt">Listas</span></button><button class="btn sec" id="altbtn" aria-expanded="false"><span class="bi">✏️</span><span class="bt">Alteradas</span></button></div>
       <div id="bm" hidden></div>
-      <div id="tarbox" hidden></div>
+      <div id="lstbox" hidden></div>
+      <div id="altbox" hidden></div>
       <div id="recbox" hidden>${recent.length ? `<h2 class="sec">Abertas recentemente</h2><ul class="list">${recent.map(id => noteLi(id)).join('')}</ul>` : '<p class="muted">Nenhuma nota aberta recentemente.</p>'}</div>
       <h2 class="sec">Vault</h2>
       <ul class="list">
@@ -1970,16 +2022,17 @@ function viewHome(focus) {
   const calbox = $('#calbox');
   if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName);
   $('#calbtn').onclick = () => { calbox.hidden = !calbox.hidden; LS.set('calOpen', !calbox.hidden); if (!calbox.hidden) CalMes.renderVisao(calbox, lastNoteName); };
-  const pares = [[$('#bm'), $('#bmbtn')], [$('#recbox'), $('#recbtn')], [$('#tarbox'), $('#tarbtn')]];
+  const pares = [[$('#bm'), $('#bmbtn')], [$('#recbox'), $('#recbtn')], [$('#lstbox'), $('#lstbtn')], [$('#altbox'), $('#altbtn')]];
   const toggleList = k => {
     const [box, btn] = pares[k], abrir = box.hidden;
     pares.forEach(([b, t], j) => { const on = j === k && abrir; b.hidden = !on; t.classList.toggle('on', on); t.setAttribute('aria-expanded', on); });
     sessionStorage.setItem('vl_homebox', abrir ? String(k) : '');
-    if (abrir && k === 2) tarShow(box);
+    if (abrir && k === 2) lstShow(box);
+    if (abrir && k === 3) altShow(box);
   };
   pares.forEach(([, btn], k) => { btn.onclick = () => toggleList(k); });
   const aberta = sessionStorage.getItem('vl_homebox');
-  if (aberta) toggleList(+aberta);
+  if (aberta && pares[+aberta]) toggleList(+aberta);
   bmLoad(false).then(showBm).then(() => navigator.onLine ? bmLoad(true).then(showBm) : null).catch(() => { });
   const saved = sessionStorage.getItem('vl_q') || '';
   const run = () => {
@@ -2092,7 +2145,7 @@ function viewConfig() {
     <button class="btn sec" id="iclimpar">Apagar imagens guardadas</button></p>
     <p><b>Edição de notas:</b> ${canWrite() ? 'ativada. É possível marcar caixas de seleção tocando nelas, acrescentar anotações ao fim da nota e editar o texto.' : 'desativada. Ao ativar, a Microsoft pede uma nova autorização, agora para gravar arquivos no OneDrive.'}<br>
     <button class="btn ${canWrite() ? 'sec' : ''}" id="wtoggle">${canWrite() ? 'Desativar edição' : 'Ativar edição'}</button></p>
-    <p><b>Tarefas do Todoist:</b> com a edição ativada, as tarefas novas criadas no Todoist viram notas na pasta de tarefas do vault sempre que o aplicativo é aberto ou o painel Tarefas é exibido. O token e a pasta são lidos da configuração do plugin Tarefas no vault.</p>
+    <p><b>Tarefas do Todoist:</b> com a edição ativada, as tarefas novas criadas no Todoist viram notas na pasta de tarefas do vault sempre que o aplicativo é aberto. O token e a pasta são lidos da configuração do plugin Tarefas no vault.</p>
     <p><b>Tamanho dos títulos:</b> <select id="hsize">${[['p', 'Pequenos'], ['m', 'Médios'], ['g', 'Grandes']].map(([v, t]) => `<option value="${v}" ${LS.get('hsize', 'g') === v ? 'selected' : ''}>${t}</option>`).join('')}</select><br>
     <b>Tamanho do texto:</b> <select id="tsize">${[['p', 'Pequeno'], ['m', 'Médio'], ['g', 'Grande']].map(([v, t]) => `<option value="${v}" ${LS.get('tsize', 'm') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></p>
     <p><b>Aparência:</b> <select id="theme">${[['auto', 'Automática (segue o celular)'], ['light', 'Tema claro'], ['dark', 'Tema escuro']].map(([v, t]) => `<option value="${v}" ${LS.get('theme', 'auto') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></p>
