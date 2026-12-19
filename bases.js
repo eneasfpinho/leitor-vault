@@ -474,12 +474,28 @@ function viewHTML(base, view, thisFile) {
   if (type === 'fichas') {
     const norm = c => /^(note|file|formula|this)\./.test(c) ? c : 'note.' + c;
     const imgCol = view.imagem ? norm(String(view.imagem)) : null;
-    let fcols = cols.map(norm).filter(c => c !== imgCol);
+    const imgCol2 = view.imagem2 ? norm(String(view.imagem2)) : null;
+    const daNota = String(view.fotos || '') === 'nota';
+    let fcols = cols.map(norm).filter(c => c !== imgCol && c !== imgCol2);
     if (!fcols.length) fcols = ['file.name'];
+    const temFotos = daNota || imgCol || imgCol2;
+    const fotos = r => {
+      let imgs = [];
+      if (daNota) imgs = fichaImgsNota(r.file).slice(0, 2).map(id => `<img class="bcard-img" data-img="${esc(id)}" alt="">`);
+      else for (const c of [imgCol, imgCol2]) { if (!c) continue; const v = colVal(c, r); if (isEmptyV(v)) continue; const h = cardImg(v, r.file.id); if (h && !/bcard-noimg/.test(h)) imgs.push(h); }
+      return imgs.map(h => `<div class="bficha-foto">${h}</div>`).join('');
+    };
+    if (String(view.disposicao || '') === 'cartao') {
+      return count + groups.map(([g, rs]) => (g ? `<h3 class="bgroup">${esc(g)}</h3>` : '') + `<div class="bfcartoes">${rs.map(r => {
+        const f = temFotos ? fotos(r) : '';
+        const leg = fcols.map(c => { const h = cellHTML(c, colVal(c, r), r.file); return `<div class="bfcartao-l"><b>${esc(colLabel(c, base))}:</b> ${h || '<span class="muted">—</span>'}</div>`; }).join('');
+        return `<div class="bfcartao">${f ? `<div class="bfcartao-fotos">${f}</div>` : ''}<div class="bfcartao-leg">${leg}</div></div>`;
+      }).join('')}</div>`).join('');
+    }
     const larg = Math.max(60, Math.min(600, +view.largura || 250));
     return count + groups.map(([g, rs]) => (g ? `<h3 class="bgroup">${esc(g)}</h3>` : '') + `<div class="bfichas" style="--bf-larg:${larg}px">${rs.map(r => {
-      const img = imgCol ? cardImg(colVal(imgCol, r), r.file.id) : '';
-      return `<div class="bficha">${imgCol ? `<div class="bficha-img">${img}</div>` : ''}<table class="bficha-t"><tbody>${fcols.map(c => `<tr><th>${esc(colLabel(c, base))}</th><td>${cellHTML(c, colVal(c, r), r.file)}</td></tr>`).join('')}</tbody></table></div>`;
+      const img = temFotos ? (fotos(r) || '<div class="bcard-noimg"></div>') : '';
+      return `<div class="bficha">${temFotos ? `<div class="bficha-img">${img}</div>` : ''}<table class="bficha-t"><tbody>${fcols.map(c => `<tr><th>${esc(colLabel(c, base))}</th><td>${cellHTML(c, colVal(c, r), r.file)}</td></tr>`).join('')}</tbody></table></div>`;
     }).join('')}</div>`).join('');
   }
   if (type === 'list') {
@@ -493,6 +509,16 @@ function viewHTML(base, view, thisFile) {
     rs.map(r => `<tr>${cols.map(c => `<td>${cellHTML(c, colVal(c, r), r.file)}</td>`).join('')}</tr>`).join('')).join('');
   const foot = sums ? `<tr class="bsum">${cols.map(c => { const n = getProp(sums, c); return `<td>${n ? summaryHTML(n, rows.map(r => colVal(c, r)), base) : ''}</td>`; }).join('')}</tr>` : '';
   return count + `<div class="btable"><table><thead>${head}</thead><tbody>${body}${foot}</tbody></table></div>`;
+}
+// Imagens incorporadas no corpo da nota, na ordem em que aparecem (usadas pela visão Fichas).
+const EXT_IMG = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic|tiff?)$/i;
+function fichaImgsNota(file) {
+  const meta = BL.meta.get(file.id); const out = [];
+  for (const t of (meta && meta.e) || []) {
+    const id = resolve(t, file.id); if (!id || out.includes(id)) continue;
+    const it = IX.items.get(id); if (it && EXT_IMG.test(it.n)) out.push(id);
+  }
+  return out;
 }
 function cardImg(v, rowId) {
   if (Array.isArray(v)) v = v[0];
