@@ -1,4 +1,4 @@
-const C = 'leitor-vault-v33';
+const C = 'leitor-vault-v34';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'marked.min.js', 'js-yaml.min.js', 'bases.js', 'calendario.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'pdf.min.js', 'pdf.worker.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k))))); self.clients.claim(); });
@@ -88,7 +88,7 @@ async function atualizarItens(cfg, at) {
   const atual = await kvGet(key);
   if (!atual || atual.deltaLink !== d.deltaLink) return; // o aplicativo gravou outra versão enquanto isso
   await kvSet('sw:changes:' + cfg.vaultId, mud.slice(-50000));
-  await kvSet(key, Object.assign({}, d, { items: [...mapa.values()], deltaLink: novo, v: 3, t: Date.now() }));
+  await kvSet(key, Object.assign({}, d, { items: [...mapa.values()], deltaLink: novo, prog: null, v: 3, t: Date.now() }));
 }
 
 async function segundoPlano() {

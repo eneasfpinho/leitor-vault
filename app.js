@@ -304,7 +304,7 @@ async function renderArvore(el) {
 }
 
 /* ---------- Índice do vault ---------- */
-const IX = { vaultId: null, items: new Map(), byName: new Map(), byPath: new Map(), paths: new Map(), notes: [], deltaLink: null, mode: 'delta', ready: false, t: 0 };
+const IX = { vaultId: null, items: new Map(), byName: new Map(), byPath: new Map(), paths: new Map(), notes: [], deltaLink: null, mode: 'delta', ready: false, t: 0, prog: null };
 
 function pathOf(id) {
   if (IX.paths.has(id)) return IX.paths.get(id);
@@ -337,11 +337,11 @@ async function ixSave() {
 }
 
 async function ixLoad() {
-  IX.vaultId = LS.get('vaultId'); IX.items.clear(); IX.ready = false;
+  IX.vaultId = LS.get('vaultId'); IX.items.clear(); IX.ready = false; IX.prog = null;
   const d = await idb.get('ix:' + IX.vaultId).catch(() => null);
   if (!d) return false;
   for (const t of d.items) { const [id, v] = ixFromTuple(t); IX.items.set(id, v); }
-  IX.deltaLink = d.deltaLink; IX.mode = d.mode || 'delta'; IX.t = d.t || 0;
+  IX.deltaLink = d.deltaLink; IX.mode = d.mode || 'delta'; IX.t = d.t || 0; IX.prog = d.prog || null;
   // índice muito antigo, sem datas: será refeito em segundo plano. O da versão 2 (sem os hashes do
   // OneDrive) continua valendo; os hashes chegam aos poucos, à medida que os arquivos mudam.
   if (d.v !== 3 && d.v !== 2) { IX.deltaLink = null; IX.t = 0; }
@@ -352,47 +352,85 @@ const itemRec = (it, parent) => ({ n: it.name, p: parent, f: !!it.folder, c: Dat
 async function ixDelta(progress) {
   const sel = '$select=id,name,parentReference,folder,file,deleted,size,createdDateTime,lastModifiedDateTime';
   const base = `/me/drive/items/${encodeURIComponent(IX.vaultId)}/delta`;
-  const incremental = !!IX.deltaLink;
-  const items = incremental ? IX.items : new Map(); // leitura completa: monta um índice novo e troca no fim
   // A leitura completa é retomada de onde parou se o aplicativo for fechado no meio dela.
-  const fullKey = 'ixfull:' + IX.vaultId;
+  const vault = IX.vaultId, fullKey = 'ixfull:' + vault, mudKey = 'sw:changes:' + vault;
+  const parada = await idb.get(fullKey).catch(() => null);
+  const temParada = !!(parada && parada.next && Date.now() - parada.t < 12 * 3600e3);
+  if (temParada) { IX.deltaLink = null; IX.prog = null; }
+  const incremental = !!IX.deltaLink;
+  // A leitura das alterações também: IX.prog guarda quantos itens já foram lidos e o total do início dela.
+  const retomada = incremental && !!IX.prog, base0 = retomada ? IX.prog.n : 0, total0 = retomada ? IX.prog.total : IX.items.size;
+  if (!incremental) IX.prog = null;
+  const items = incremental ? IX.items : new Map(); // leitura completa: monta um índice novo e troca no fim
   let url = IX.deltaLink || `${base}?$top=1000&${sel}`;
   const vistos = new Set(); // o OneDrive pode repetir o mesmo item em páginas diferentes
-  let changed = false, pages = 0, resumed = false, semTop = false;
-  if (!incremental) {
-    const r = await idb.get(fullKey).catch(() => null);
-    if (r && r.next && Date.now() - r.t < 12 * 3600e3) {
-      for (const t of r.items) { const [id, v] = ixFromTuple(t); items.set(id, v); }
-      url = r.next; for (const id of items.keys()) vistos.add(id); resumed = true;
+  let changed = retomada, pages = 0, resumed = false, semTop = false;
+  if (temParada) {
+    for (const t of parada.items) { const [id, v] = ixFromTuple(t); items.set(id, v); vistos.add(id); }
+    url = parada.next; resumed = true;
+  }
+  /* Grava o ponto da leitura a cada 5 segundos e quando o aplicativo sai da tela. As notas alteradas vão antes
+     para sw:changes, para que nenhuma deixe de ser reanalisada se o aplicativo for fechado em seguida. */
+  const mud = incremental ? (await idb.get(mudKey).catch(() => null)) || [] : [];
+  let proximo = null, gravado = null, ultima = Date.now(), fila = Promise.resolve();
+  const gravar = () => {
+    if (!proximo || proximo === gravado || IX.vaultId !== vault) return fila;
+    gravado = proximo; ultima = Date.now();
+    const tuplas = [...items].map(([id, v]) => ixTuple(id, v));
+    const m = incremental ? mud.slice() : null;
+    const reg = incremental ? { items: tuplas, deltaLink: proximo, mode: 'delta', v: 3, t: IX.t, prog: IX.prog } : { items: tuplas, next: proximo, t: Date.now() };
+    return fila = fila.then(async () => {
+      if (incremental) { await idb.set(mudKey, m); await idb.set('ix:' + vault, reg); }
+      else await idb.set(fullKey, reg);
+    }).catch(e => console.warn('ponto da leitura', e));
+  };
+  const aoSair = () => { if (document.visibilityState === 'hidden') gravar(); };
+  document.addEventListener('visibilitychange', aoSair);
+  try {
+    await IC.load();
+    while (url) {
+      let j;
+      try { j = await g(url); }
+      catch (e) {
+        if (incremental && (e.status === 410 || (retomada && [400, 404].includes(e.status)))) { IX.deltaLink = null; IX.prog = null; await fila; return ixDelta(progress); }
+        if (resumed && e.status >= 400 && e.status < 500) { await fila; await idb.del(fullKey).catch(() => { }); return ixDelta(progress); }
+        if (!incremental && !resumed && !pages && !semTop && e.status === 400) { semTop = true; url = `${base}?${sel}`; continue; } // servidor recusou páginas de 1000 itens
+        gravar(); throw e;
+      }
+      pages++;
+      for (const it of j.value || []) {
+        if (it.id === IX.vaultId) continue;
+        vistos.add(it.id);
+        if (incremental) mud.push([it.id, it.deleted ? 1 : 0, !it.folder && isMd(it.name) ? 1 : 0]);
+        if (incremental && IC.meta && IC.meta[it.id]) IC.drop(it.id);
+        if (incremental && OFF.have[it.id] != null) OFF.stale.add(it.id);
+        if (it.deleted) { if (items.delete(it.id)) changed = true; continue; }
+        items.set(it.id, itemRec(it, it.parentReference && it.parentReference.id)); changed = true;
+        if (incremental && !it.folder && isMd(it.name)) BL.pending.add(it.id);
+      }
+      const lidos = base0 + vistos.size;
+      if (progress && (!incremental || lidos > 500)) progress(lidos, total0);
+      if (j['@odata.nextLink']) {
+        url = proximo = j['@odata.nextLink'];
+        if (incremental) { IX.deltaLink = url; IX.prog = { n: lidos, total: total0 }; }
+        if (Date.now() - ultima > 5000) gravar();
+      } else { IX.deltaLink = j['@odata.deltaLink'] || null; url = null; }
+    }
+  } finally { document.removeEventListener('visibilitychange', aoSair); }
+  await fila; // nenhuma gravação parcial pode chegar depois da definitiva
+  IX.prog = null;
+  if (!incremental) { // compara com a lista anterior, para reanalisar as notas que mudaram nesse intervalo
+    for (const [id, v] of items) {
+      const a = IX.items.get(id);
+      if (!a || v.f || (a.m === v.m && a.s === v.s)) continue;
+      if (IC.meta && IC.meta[id]) IC.drop(id);
+      if (OFF.have[id] != null) OFF.stale.add(id);
+      if (isMd(v.n)) BL.pending.add(id);
+      mud.push([id, 0, isMd(v.n) ? 1 : 0]);
     }
   }
-  await IC.load();
-  while (url) {
-    let j;
-    try { j = await g(url); }
-    catch (e) {
-      if (e.status === 410 && IX.deltaLink) { IX.deltaLink = null; return ixDelta(progress); }
-      if (resumed && e.status >= 400 && e.status < 500) { await idb.del(fullKey).catch(() => { }); return ixDelta(progress); }
-      if (!incremental && !resumed && !pages && !semTop && e.status === 400) { semTop = true; url = `${base}?${sel}`; continue; } // servidor recusou páginas de 1000 itens
-      throw e;
-    }
-    pages++;
-    for (const it of j.value || []) {
-      if (it.id === IX.vaultId) continue;
-      vistos.add(it.id);
-      if (incremental && IC.meta && IC.meta[it.id]) IC.drop(it.id);
-      if (incremental && OFF.have[it.id] != null) OFF.stale.add(it.id);
-      if (it.deleted) { if (items.delete(it.id)) changed = true; continue; }
-      items.set(it.id, itemRec(it, it.parentReference && it.parentReference.id)); changed = true;
-      if (incremental && !it.folder && isMd(it.name)) BL.pending.add(it.id);
-    }
-    if (progress && (!incremental || vistos.size > 500)) progress(vistos.size);
-    if (j['@odata.nextLink']) {
-      url = j['@odata.nextLink'];
-      if (!incremental && pages % 10 === 0) await idb.set(fullKey, { items: [...items].map(([id, v]) => ixTuple(id, v)), next: url, t: Date.now() }).catch(() => { });
-    } else { IX.deltaLink = j['@odata.deltaLink'] || null; url = null; }
-  }
-  if (!incremental) { IX.items = items; changed = true; idb.del(fullKey).catch(() => { }); }
+  if (mud.length) await idb.set(mudKey, mud).catch(() => { });
+  if (!incremental) { IX.items = items; changed = true; await idb.del(fullKey).catch(() => { }); }
   return changed;
 }
 
@@ -409,8 +447,8 @@ async function swChangesApply() {
     if (OFF.have[id] != null) OFF.stale.add(id);
     if (!del && md && BL.vault === IX.vaultId) BL.pending.add(id);
   }
+  await blSave(true); await offSave();
   await idb.del(key).catch(() => { });
-  blSave(); offSave();
 }
 
 async function ixCrawl(progress) {
@@ -438,8 +476,7 @@ let syncing = null;
 function ixSync(full) {
   if (syncing) return syncing;
   syncing = (async () => {
-    const total = IX.items.size; // fixado no início: a lista cresce durante a leitura
-    const prog = n => status(IX.ready ? `Atualizando arquivos do vault: ${Math.min(n, total).toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')}` : `Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
+    const prog = (n, total) => status(IX.ready ? `Atualizando arquivos do vault: ${Math.min(n, total).toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')}` : `Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
     status(IX.ready ? 'Verificando alterações no vault…' : 'Indexando o vault pela primeira vez…');
     try {
       if (full) IX.deltaLink = null;
@@ -461,6 +498,7 @@ function ixSync(full) {
       if (first || changed) route();
       await idxApply();
       blSchedule();
+      await blSave(true); await idb.del('sw:changes:' + IX.vaultId).catch(() => { }); // alterações já anotadas para análise
       if (OFF.vault !== IX.vaultId) await offLoad();
       offSave(); offRun();
     } finally { syncing = null; }
@@ -1101,7 +1139,7 @@ async function offLoad() {
 function offSave() {
   if (!OFF.vault) return;
   LS.set('pins:' + OFF.vault, OFF.pins);
-  idb.set('off:' + OFF.vault, { have: OFF.have, stale: [...OFF.stale] }).catch(() => { });
+  return idb.set('off:' + OFF.vault, { have: OFF.have, stale: [...OFF.stale] }).catch(() => { });
 }
 const offMode = () => LS.get('offMode', 'wifi');
 function offAllowed() {
