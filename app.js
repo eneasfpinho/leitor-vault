@@ -357,12 +357,13 @@ async function ixDelta(progress) {
   // A leitura completa é retomada de onde parou se o aplicativo for fechado no meio dela.
   const fullKey = 'ixfull:' + IX.vaultId;
   let url = IX.deltaLink || `${base}?$top=1000&${sel}`;
-  let n = 0, changed = false, pages = 0, resumed = false, semTop = false;
+  const vistos = new Set(); // o OneDrive pode repetir o mesmo item em páginas diferentes
+  let changed = false, pages = 0, resumed = false, semTop = false;
   if (!incremental) {
     const r = await idb.get(fullKey).catch(() => null);
     if (r && r.next && Date.now() - r.t < 12 * 3600e3) {
       for (const t of r.items) { const [id, v] = ixFromTuple(t); items.set(id, v); }
-      url = r.next; n = items.size; resumed = true;
+      url = r.next; for (const id of items.keys()) vistos.add(id); resumed = true;
     }
   }
   await IC.load();
@@ -377,15 +378,15 @@ async function ixDelta(progress) {
     }
     pages++;
     for (const it of j.value || []) {
-      n++;
       if (it.id === IX.vaultId) continue;
+      vistos.add(it.id);
       if (incremental && IC.meta && IC.meta[it.id]) IC.drop(it.id);
       if (incremental && OFF.have[it.id] != null) OFF.stale.add(it.id);
       if (it.deleted) { if (items.delete(it.id)) changed = true; continue; }
       items.set(it.id, itemRec(it, it.parentReference && it.parentReference.id)); changed = true;
       if (incremental && !it.folder && isMd(it.name)) BL.pending.add(it.id);
     }
-    if (progress && (!incremental || n > 500)) progress(n);
+    if (progress && (!incremental || vistos.size > 500)) progress(vistos.size);
     if (j['@odata.nextLink']) {
       url = j['@odata.nextLink'];
       if (!incremental && pages % 10 === 0) await idb.set(fullKey, { items: [...items].map(([id, v]) => ixTuple(id, v)), next: url, t: Date.now() }).catch(() => { });
@@ -437,7 +438,8 @@ let syncing = null;
 function ixSync(full) {
   if (syncing) return syncing;
   syncing = (async () => {
-    const prog = n => status(IX.ready ? `Atualizando arquivos do vault: ${n.toLocaleString('pt-BR')}/${Math.max(n, IX.items.size).toLocaleString('pt-BR')}` : `Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
+    const total = IX.items.size; // fixado no início: a lista cresce durante a leitura
+    const prog = n => status(IX.ready ? `Atualizando arquivos do vault: ${Math.min(n, total).toLocaleString('pt-BR')}/${total.toLocaleString('pt-BR')}` : `Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
     status(IX.ready ? 'Verificando alterações no vault…' : 'Indexando o vault pela primeira vez…');
     try {
       if (full) IX.deltaLink = null;
