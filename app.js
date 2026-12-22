@@ -437,7 +437,7 @@ let syncing = null;
 function ixSync(full) {
   if (syncing) return syncing;
   syncing = (async () => {
-    const prog = n => status(`${IX.ready ? 'Atualizando a lista de arquivos do vault' : 'Indexando o vault'}… ${n.toLocaleString('pt-BR')} itens lidos`);
+    const prog = n => status(IX.ready ? `Atualizando arquivos do vault: ${n.toLocaleString('pt-BR')}/${Math.max(n, IX.items.size).toLocaleString('pt-BR')}` : `Indexando o vault… ${n.toLocaleString('pt-BR')} itens lidos`);
     status(IX.ready ? 'Verificando alterações no vault…' : 'Indexando o vault pela primeira vez…');
     try {
       if (full) IX.deltaLink = null;
@@ -1018,7 +1018,7 @@ function idxStatusText() {
   const dt = x => new Date(x).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
   const q = (n, um, varios) => n.toLocaleString('pt-BR') + ' ' + (n === 1 ? um : varios);
   if (!i.usadas && !i.faltaram) return `Índice gravado pelo computador em ${dt(i.t)}, com ${q(i.total, 'nota', 'notas')}.`;
-  return `Índice gravado pelo computador em ${dt(i.t)}, com ${q(i.total, 'nota', 'notas')}. Na última leitura (${dt(i.quando)}), ${q(i.usadas, 'nota veio', 'notas vieram')} do índice` + (i.faltaram ? ` e ${q(i.faltaram, 'ficou', 'ficaram')} para a análise no celular, por ter${i.faltaram === 1 ? '' : 'em'} mudado depois da gravação.` : '.');
+  return `Índice gravado pelo computador em ${dt(i.t)}. Última leitura em ${dt(i.quando)}: ${i.usadas.toLocaleString('pt-BR')}/${i.total.toLocaleString('pt-BR')} notas atualizadas` + (i.faltaram ? `; ${q(i.faltaram, 'nota', 'notas')} para analisar no celular.` : '.');
 }
 function idxProgress() { const el = $('#idxstatus'); if (el) el.textContent = idxStatusText(); }
 
