@@ -38,6 +38,10 @@ a.att{white-space:normal}
 .transclusion{display:block;border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:8px 0}
 .transclusion>a.wl{font-size:13px}
 .legenda{display:block;text-align:center;font-size:14px;color:var(--muted);font-style:italic;margin-top:2px}
+.leg-grupo{display:block;border:1px solid var(--line);border-radius:6px;padding:6px;margin:6px 0}
+.leg-fila{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;align-items:start}
+.leg-fig{display:block;min-width:0;text-align:center}
+.leg-grupo .legenda.conjunta{margin-top:6px}
 .note .callout{border-left:4px solid var(--accent);background:var(--soft);color:var(--fg);border-radius:4px;padding:8px 12px}
 .note .callout-title{font-weight:600;color:var(--accent);cursor:pointer}
 .note .callout.fechado>:not(.callout-title){display:none}

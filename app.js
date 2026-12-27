@@ -677,6 +677,66 @@ function fmHTML(fm, id) {
   } finally { ctx = prev; }
 }
 
+/* Legendas, como no plugin Moldura e Legenda do Obsidian:
+   "Legenda: " logo abaixo de um arquivo de mídia vale para ele;
+   "Legendas: " (plural) vale para todos os que estão acima dela no mesmo parágrafo, mostrados lado a lado.
+   As opções entre parênteses, como em Legenda(centro): , são aceitas e ignoradas. */
+const RE_LEG = /^\s*Legenda(s?)\s*(?:\([^)]*\))?\s*:\s*/i;
+function legendar(p) {
+  const vazio = n => n.nodeType === 8 || n.nodeType === 3 && !n.textContent.trim();
+  const midia = n => n.nodeType === 1 && (n.matches('img,audio,video') || !!n.querySelector('img,audio,video'));
+  const linhas = [[]];
+  for (const n of p.childNodes) { if (n.nodeName === 'BR') linhas.push([]); else linhas[linhas.length - 1].push(n); }
+  const tipos = linhas.map((l, i) => {
+    const c = l.filter(n => !vazio(n));
+    if (!c.length) return '';
+    const m = c[0].nodeType === 3 && RE_LEG.exec(c[0].textContent);
+    if (m) return m[1] ? 'conjunta' : 'legenda';
+    if (c.every(midia)) return 'midia';
+    return midia(c[c.length - 1]) ? 'texto+midia' : 'texto';
+  });
+  if (!tipos.some(t => t === 'legenda' || t === 'conjunta')) return;
+
+  // Blocos do parágrafo: { t: tipo, nos }; figuras = arquivos com a respectiva legenda individual
+  const blocos = [];
+  for (let i = 0; i < linhas.length; i++) {
+    const ant = blocos[blocos.length - 1];
+    const cabe = tipos[i] === 'legenda' ? (!i || ant && (ant.t === 'figura' || ant.t === 'misto') && !ant.leg)
+      : tipos[i] === 'conjunta' && ant && ant.t === 'figura';
+    if (!cabe) { blocos.push({ t: tipos[i] === 'midia' ? 'figura' : tipos[i] === 'texto+midia' ? 'misto' : 'texto', nos: linhas[i] }); continue; }
+    const cap = document.createElement('span');
+    cap.className = 'legenda' + (tipos[i] === 'conjunta' ? ' conjunta' : '');
+    const ini = linhas[i].find(n => !vazio(n));
+    ini.textContent = ini.textContent.replace(RE_LEG, '');
+    cap.append(...linhas[i]);
+    // A legenda segue até o próximo arquivo, a próxima legenda ou o fim do parágrafo
+    while (i + 1 < linhas.length && !['midia', 'legenda', 'conjunta'].includes(tipos[i + 1])) cap.append(document.createElement('br'), ...linhas[++i]);
+    if (!cap.classList.contains('conjunta')) {
+      if (ant) ant.leg = cap; else blocos.push({ t: 'texto', nos: [], leg: cap });
+      continue;
+    }
+    const figs = [];
+    while (blocos.length && blocos[blocos.length - 1].t === 'figura') figs.unshift(blocos.pop());
+    const grupo = document.createElement('span'); grupo.className = 'leg-grupo';
+    const fila = document.createElement('span'); fila.className = 'leg-fila';
+    figs.forEach(g => g.nos.filter(n => !vazio(n)).forEach((n, k, l) => {
+      const c = document.createElement('span'); c.className = 'leg-fig'; c.append(n);
+      if (g.leg && k === l.length - 1) c.append(g.leg);
+      fila.append(c);
+    }));
+    grupo.append(fila, cap);
+    blocos.push({ t: 'grupo', nos: [grupo] });
+  }
+
+  const novo = [];
+  blocos.forEach((b, i) => {
+    const a = blocos[i - 1];
+    if (a && !a.leg && a.t !== 'grupo' && b.t !== 'grupo') novo.push(document.createElement('br'));
+    novo.push(...b.nos); if (b.leg) novo.push(b.leg);
+  });
+  p.replaceChildren(...novo);
+}
+
 /* Pós-processamento: callouts, legendas, ids de blocos e de títulos */
 function postProcess(root) {
   root.querySelectorAll('blockquote').forEach(bq => {
@@ -698,27 +758,7 @@ function postProcess(root) {
     if (m[2]) { if (m[2] === '-') bq.classList.add('fechado'); title.addEventListener('click', () => bq.classList.toggle('fechado')); }
   });
 
-  // Legendas: linha logo abaixo da imagem que começa com "Legenda: "
-  root.querySelectorAll('p').forEach(p => {
-    const nodes = [...p.childNodes];
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      if (n.nodeType !== 3 || !/^\s*Legenda:\s/.test(n.textContent)) continue;
-      let k = i - 1; while (k >= 0 && nodes[k].nodeType === 3 && !nodes[k].textContent.trim()) k--;
-      const isStart = k < 0 || nodes[k].nodeName === 'BR';
-      if (!isStart) continue;
-      let j = k - 1; while (j >= 0 && nodes[j].nodeType === 3 && !nodes[j].textContent.trim()) j--;
-      const prevEl = j >= 0 ? nodes[j] : (p.previousElementSibling && p.previousElementSibling.lastElementChild);
-      const prevIsImg = prevEl && prevEl.nodeType === 1 && (prevEl.matches('img') || prevEl.querySelector && prevEl.querySelector('img'));
-      if (!prevIsImg && k >= 0) continue;
-      const cap = document.createElement('span'); cap.className = 'legenda';
-      n.textContent = n.textContent.replace(/^\s*Legenda:\s*/, '');
-      p.insertBefore(cap, n);
-      if (k >= 0) nodes[k].remove();
-      for (let x = i; x < nodes.length; x++) cap.appendChild(nodes[x]);
-      break;
-    }
-  });
+  root.querySelectorAll('p').forEach(legendar);
 
   // Identificadores de bloco (^id) no fim de parágrafos e itens
   root.querySelectorAll('p, li').forEach(el => {
