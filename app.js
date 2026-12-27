@@ -680,8 +680,20 @@ function fmHTML(fm, id) {
 /* Legendas, como no plugin Moldura e Legenda do Obsidian:
    "Legenda: " logo abaixo de um arquivo de mídia vale para ele;
    "Legendas: " (plural) vale para todos os que estão acima dela no mesmo parágrafo, mostrados lado a lado.
-   As opções entre parênteses, como em Legenda(centro): , são aceitas e ignoradas. */
-const RE_LEG = /^\s*Legenda(s?)\s*(?:\([^)]*\))?\s*:\s*/i;
+   Opções entre parênteses, como no plugin: alinhamento e/ou tamanho da fonte, por exemplo Legenda(centro; 14): */
+const RE_LEG = /^\s*Legenda(s?)\s*(?:\(([^)]*)\))?\s*:\s*/i;
+const LEG_AL = {
+  esquerda: 'left', e: 'left', left: 'left', direita: 'right', d: 'right', right: 'right',
+  centro: 'center', centralizado: 'center', c: 'center', center: 'center', justificado: 'justify', j: 'justify', justify: 'justify'
+};
+function opcoesLegenda(cap, ops) {
+  (ops || '').split(/[;\s]+/).filter(Boolean).forEach(op => {
+    const al = LEG_AL[op.toLowerCase()];
+    if (al) { cap.style.textAlign = al; return; }
+    const t = /^(\d+(?:[.,]\d+)?)(px|%|em|rem|pt)?$/i.exec(op);
+    if (t) cap.style.fontSize = t[1].replace(',', '.') + (t[2] || 'px');
+  });
+}
 function legendar(p) {
   const vazio = n => n.nodeType === 8 || n.nodeType === 3 && !n.textContent.trim();
   const midia = n => n.nodeType === 1 && (n.matches('img,audio,video') || !!n.querySelector('img,audio,video'));
@@ -707,6 +719,7 @@ function legendar(p) {
     const cap = document.createElement('span');
     cap.className = 'legenda' + (tipos[i] === 'conjunta' ? ' conjunta' : '');
     const ini = linhas[i].find(n => !vazio(n));
+    opcoesLegenda(cap, RE_LEG.exec(ini.textContent)[2]);
     ini.textContent = ini.textContent.replace(RE_LEG, '');
     cap.append(...linhas[i]);
     // A legenda segue até o próximo arquivo, a próxima legenda ou o fim do parágrafo
