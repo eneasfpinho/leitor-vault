@@ -1,4 +1,4 @@
-const C = 'leitor-vault-v36';
+const C = 'leitor-vault-v37';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'marked.min.js', 'js-yaml.min.js', 'bases.js', 'calendario.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'pdf.min.js', 'pdf.worker.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k))))); self.clients.claim(); });
@@ -60,46 +60,86 @@ async function atualizarIndice() {
   await kvSet(key, { sig, buf: await b.arrayBuffer(), t: Date.now(), bg: true });
 }
 
+/* Grava a lista de arquivos e as notas alteradas numa única transação, e só se ninguém (o aplicativo,
+   por exemplo) tiver gravado outra versão desde a última leitura ou gravação feita aqui. */
+async function gravarLista(vaultId, esperado, reg, mud) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const t = db.transaction('kv', 'readwrite'), s = t.objectStore('kv'), key = 'ix:' + vaultId;
+    let ok = false;
+    const q = s.get(key);
+    q.onsuccess = () => {
+      if (!q.result || q.result.deltaLink !== esperado) return;
+      s.put(mud, 'sw:changes:' + vaultId); s.put(reg, key); ok = true;
+    };
+    t.oncomplete = () => res(ok); t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+const appAberto = async () => (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).length > 0;
+
 /* Lê no OneDrive as alterações do vault desde a última vez (consulta delta) e atualiza a lista de
    arquivos guardada no aparelho, para que a abertura do aplicativo encontre quase nada a verificar.
-   As notas alteradas ficam anotadas em sw:changes, para o aplicativo reanalisá-las ao abrir. */
+   As notas alteradas ficam anotadas em sw:changes, para o aplicativo reanalisá-las ao abrir.
+   O ponto da leitura é gravado a cada 5 segundos: se o navegador interromper o trabalho no meio, a
+   próxima execução, ou o próprio aplicativo ao abrir, continua dali (mesmo formato de ixDelta). */
+const GRAVAR_A_CADA = 5000;
 async function atualizarItens(cfg, at) {
-  const key = 'ix:' + cfg.vaultId;
-  const d = await kvGet(key);
+  const d = await kvGet('ix:' + cfg.vaultId);
   if (!d || !d.deltaLink || (d.mode && d.mode !== 'delta')) return; // sem consulta delta em andamento: o aplicativo cuida
   const mapa = new Map(d.items.map(t => [t[0], t]));
-  const mud = (await kvGet('sw:changes:' + cfg.vaultId)) || [];
-  let url = d.deltaLink, novo = null, pags = 0;
-  while (url && pags++ < 300) {
-    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + at } });
-    if (!r.ok) return; // link expirado (410) ou outra falha: o aplicativo resolve quando abrir
-    const j = await r.json();
+  const mud = new Map(((await kvGet('sw:changes:' + cfg.vaultId)) || []).map(m => [m[0], m]));
+  const base = d.prog ? d.prog.n : 0, total = d.prog ? d.prog.total : d.items.length;
+  const vistos = new Set(); // o OneDrive pode repetir o mesmo item em páginas diferentes
+  let url = d.deltaLink, gravado = d.deltaLink, ultima = Date.now(), pags = 0;
+  const gravar = async (link, fim) => {
+    const reg = Object.assign({}, d, { items: [...mapa.values()], deltaLink: link, mode: 'delta', v: 3,
+      prog: fim ? null : { n: base + vistos.size, total }, t: fim ? Date.now() : d.t });
+    const ok = await gravarLista(cfg.vaultId, gravado, reg, [...mud.values()]);
+    if (ok) { gravado = link; ultima = Date.now(); }
+    return ok;
+  };
+  const parar = async () => { if (url !== gravado) await gravar(url, false); };
+  while (pags++ < 300) {
+    let r, j;
+    try {
+      r = await fetch(url, { headers: { Authorization: 'Bearer ' + at } });
+      if (r.ok) j = await r.json();
+    } catch (e) { await parar(); throw e; } // a conexão caiu: guarda o que já foi lido
+    if (!r.ok) { // link expirado: o aplicativo resolve quando abrir; nas outras falhas, guarda o que já foi lido
+      if (![400, 404, 410].includes(r.status)) await parar();
+      return;
+    }
     for (const it of j.value || []) {
       if (it.id === cfg.vaultId) continue;
-      mud.push([it.id, it.deleted ? 1 : 0, !it.folder && /\.md$/i.test(it.name || '') ? 1 : 0]);
+      vistos.add(it.id);
+      mud.set(it.id, [it.id, it.deleted ? 1 : 0, !it.folder && /\.md$/i.test(it.name || '') ? 1 : 0]);
       if (it.deleted) { mapa.delete(it.id); continue; }
       mapa.set(it.id, [it.id, it.name, it.parentReference && it.parentReference.id, it.folder ? 1 : 0,
         Date.parse(it.createdDateTime) || 0, Date.parse(it.lastModifiedDateTime) || 0, it.size || 0,
         (it.file && it.file.hashes && it.file.hashes.quickXorHash) || '']);
     }
-    if (j['@odata.nextLink']) url = j['@odata.nextLink']; else { novo = j['@odata.deltaLink']; url = null; }
+    if (!j['@odata.nextLink']) {
+      if (j['@odata.deltaLink']) await gravar(j['@odata.deltaLink'], true);
+      return;
+    }
+    url = j['@odata.nextLink'];
+    if (Date.now() - ultima >= GRAVAR_A_CADA) {
+      if (!(await gravar(url, false))) return; // o aplicativo gravou outra versão enquanto isso
+      if (await appAberto()) return; // o aplicativo foi aberto: ele continua a leitura
+    }
   }
-  if (!novo) return;
-  const atual = await kvGet(key);
-  if (!atual || atual.deltaLink !== d.deltaLink) return; // o aplicativo gravou outra versão enquanto isso
-  await kvSet('sw:changes:' + cfg.vaultId, mud.slice(-50000));
-  await kvSet(key, Object.assign({}, d, { items: [...mapa.values()], deltaLink: novo, prog: null, v: 3, t: Date.now() }));
+  await parar();
 }
 
 async function segundoPlano() {
   // com o aplicativo aberto, quem atualiza é ele
-  const abertas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (abertas.length) return;
+  if (await appAberto()) return;
   const cfg = await kvGet('sw:cfg');
   if (!cfg || !cfg.vaultId || !cfg.clientId) return;
   const at = await swToken(cfg);
-  await atualizarItens(cfg, at).catch(err => console.warn('lista de arquivos em segundo plano', err));
-  await atualizarIndice();
+  // o índice vem primeiro: é um arquivo só, e a lista pode ser interrompida depois de uma alteração grande
+  await atualizarIndice().catch(err => console.warn('índice em segundo plano', err));
+  await atualizarItens(cfg, at);
 }
 
 self.addEventListener('periodicsync', e => {
