@@ -27,8 +27,8 @@ async function ctbCarregar() {
   if (CTB.d && CTB.sig === sig) return CTB.d;
   const j = JSON.parse(await readNote(id));
   if (!j || j.v !== 1 || !j.d) throw new Error('O arquivo da contabilidade tem um formato que esta versão do Leitor não reconhece.');
-  const d = j.d, plano = new Contab.Plano(d.contas.map(([codigo, nome, reduzido, tipo, caminho]) => ({ codigo, nome, reduzido, tipo, caminho })));
-  const lancs = d.lancs.map(([diaNota, ordem, lid, historico, data, filial, ps]) => ({ diaNota, ordem, id: lid, historico, data, filial, partidas: ps.map(([dc, nome, valor]) => ({ dc, conta: plano.nome.get(Contab.chave(nome)), valor })) }));
+  const d = j.d, plano = new Contab.Plano(d.contas.map(([codigo, nome, reduzido, tipo, caminho, ref]) => ({ codigo, nome, reduzido, tipo, caminho, ref: ref || nome })));
+  const lancs = d.lancs.map(([diaNota, ordem, lid, historico, data, filial, ps]) => ({ diaNota, ordem, id: lid, historico, data, filial, partidas: ps.map(([dc, nome, valor]) => ({ dc, conta: plano.ref.get(Contab.chave(nome)), valor })) }));
   if (lancs.some(l => l.partidas.some(p => !p.conta))) throw new Error('O arquivo da contabilidade está incompleto. Abra o Obsidian no computador e tente de novo.');
   LS.set('ctbCfg', d.cfg);
   CTB.d = { plano, lancs, filiais: d.filiais, pendencias: d.pendencias, cfg: d.cfg }; CTB.t = j.t; CTB.sig = sig;
@@ -37,7 +37,7 @@ async function ctbCarregar() {
 
 const ctbHoje = () => { const d = new Date(); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0'); };
 function ctbLink(alvo, texto) {
-  const [nome, sub] = String(alvo).split('#'), conta = CTB.d.plano.nome.get(Contab.chave(nome));
+  const [nome, sub] = String(alvo).split('#'), conta = CTB.d.plano.ref.get(Contab.chave(nome));
   const id = (conta && IX.byPath.get(norm(conta.caminho))) || resolve(nome);
   return id ? `<a href="${noteHref(id, sub)}">${esc(texto)}</a>` : esc(texto);
 }
@@ -68,7 +68,7 @@ function ctbPlano(el, d) {
     const todas = titulos.every(c => CTB.fechadas.has(c));
     el.innerHTML = `<p><button class="btn sec" id="ctbtodas">${todas ? 'Expandir tudo' : 'Recolher tudo'}</button></p><div class="ctb-arv">${cs.filter(c => ![...CTB.fechadas].some(f => c.codigo.startsWith(f + '.'))).map(c => {
       const t = c.tipo === 'Título', f = CTB.fechadas.has(c.codigo);
-      return `<div class="ctb-c${t ? ' ctb-t' : ''}" style="--n:${Contab.nivelDe(c.codigo) - 1}">${t && tem(c) ? `<button data-c="${esc(c.codigo)}" aria-expanded="${!f}" aria-label="${f ? 'Expandir' : 'Recolher'} ${esc(c.nome)}">${f ? '+' : '−'}</button>` : '<i></i>'}<span>${esc(c.codigo)} ${ctbLink(c.nome, c.nome)} (${esc(c.reduzido)})</span></div>`;
+      return `<div class="ctb-c${t ? ' ctb-t' : ''}" style="--n:${Contab.nivelDe(c.codigo) - 1}">${t && tem(c) ? `<button data-c="${esc(c.codigo)}" aria-expanded="${!f}" aria-label="${f ? 'Expandir' : 'Recolher'} ${esc(c.nome)}">${f ? '+' : '−'}</button>` : '<i></i>'}<span>${esc(c.codigo)} ${ctbLink(c.ref, c.nome)} (${esc(c.reduzido)})</span></div>`;
     }).join('')}</div>`;
     $('#ctbtodas').onclick = () => { if (todas) CTB.fechadas.clear(); else titulos.forEach(c => CTB.fechadas.add(c)); pinta(); };
     el.querySelectorAll('[data-c]').forEach(b => { b.onclick = () => { const c = b.dataset.c; if (!CTB.fechadas.delete(c)) CTB.fechadas.add(c); pinta(); }; });
@@ -80,15 +80,15 @@ function ctbRelatorios(el, d) {
   const r = CTB.r, op = (v, t, s) => `<option value="${esc(v)}" ${String(v) === String(s) ? 'selected' : ''}>${esc(t)}</option>`;
   const iso = x => x ? Contab.isoData(x) : '';
   const pinta = () => {
-    r.contas = r.contas.filter(n => d.plano.nome.get(Contab.chave(n)));
+    r.contas = r.contas.filter(n => d.plano.ref.get(Contab.chave(n)));
     if (r.filial && !d.filiais.some(f => f[2] === r.filial)) r.filial = '';
     el.innerHTML = `<div class="ctb-form">
       <label>Relatório<select id="cr-tipo">${op('diario', 'Livro diário', r.tipo)}${op('razao', 'Livro razão', r.tipo)}${op('balancete', 'Balancete', r.tipo)}</select></label>
       <label>De<input type="date" id="cr-ini" value="${iso(r.ini)}"></label><label>Até<input type="date" id="cr-fim" value="${iso(r.fim)}"></label>
       ${d.filiais.length ? `<label>Filial<select id="cr-filial">${op('', 'Todas', r.filial)}${d.filiais.map(f => op(f[2], f[0] + ' ' + f[1], r.filial)).join('')}</select></label>` : ''}
       ${r.tipo === 'balancete' ? `<label>Até o nível<select id="cr-nivel">${op(0, 'Todos', r.nivel)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => op(n, n, r.nivel)).join('')}</select></label>` : ''}
-      ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.nome, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
-      </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(n)} ×</button>`).join(' ')}</p>` : ''}
+      ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.ref, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
+      </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(d.plano.rotulo(d.plano.ref.get(Contab.chave(n))))} ×</button>`).join(' ')}</p>` : ''}
       ${r.tipo !== 'diario' ? `<p><label><input type="checkbox" id="cr-zero" ${r.ocultarZeradas ? 'checked' : ''}> Ocultar contas sem saldo e sem movimento</label></p>` : ''}
       <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida"></div>`;
     const liga = (id, fn) => { const x = el.querySelector(id); if (x) x.onchange = () => fn(x); };
@@ -107,11 +107,11 @@ function ctbGerar(el, d) {
   const r = CTB.r;
   if (!r.ini || !r.fim) { el.innerHTML = '<div class="err">Informe as duas datas.</div>'; return; }
   if (r.ini > r.fim) { el.innerHTML = '<div class="err">A data inicial é posterior à final.</div>'; return; }
-  const contas = r.contas.map(n => d.plano.nome.get(Contab.chave(n))), filial = d.filiais.find(f => f[2] === r.filial);
+  const contas = r.contas.map(n => d.plano.ref.get(Contab.chave(n))), filial = d.filiais.find(f => f[2] === r.filial);
   const lancs = Contab.ordenar(filial ? d.lancs.filter(l => l.filial === r.filial) : d.lancs, d.cfg.dataRelatorio);
   const rel = { diario: Contab.relDiario, razao: Contab.relRazao, balancete: Contab.relBalancete }[r.tipo]({ plano: d.plano, lancs, ini: r.ini, fim: r.fim, contas, nivel: r.nivel, ocultarZeradas: r.ocultarZeradas });
   const cel = c => { if (typeof c === 'string') c = { t: c }; return `<td${c.num ? ' class="ctb-num"' : ''}${c.recuo ? ` style="padding-left:${c.recuo * 10 + 6}px"` : ''}>${c.link ? ctbLink(c.link, c.t) : esc(c.t)}</td>`; };
-  el.innerHTML = `<h2 class="sec">${esc(rel.titulo)}</h2><p>Período de ${Contab.fmtData(r.ini)} a ${Contab.fmtData(r.fim)}.${filial ? ` Filial ${esc(filial[0] + ' ' + filial[1])}.` : ''}${r.tipo === 'razao' && contas.length ? ` Contas: ${esc(r.contas.join(', '))}.` : ''}</p>
+  el.innerHTML = `<h2 class="sec">${esc(rel.titulo)}</h2><p>Período de ${Contab.fmtData(r.ini)} a ${Contab.fmtData(r.fim)}.${filial ? ` Filial ${esc(filial[0] + ' ' + filial[1])}.` : ''}${r.tipo === 'razao' && contas.length ? ` Contas: ${esc(contas.map(c => d.plano.rotulo(c)).join(', '))}.` : ''}</p>
     ${d.pendencias.length ? `<div class="err">Há ${d.pendencias.length} pendência(s). Lançamentos com erro não estão neste relatório.</div>` : ''}
     ${rel.vazio ? '<p class="muted">Não há movimento para mostrar.</p>' : rel.secoes.map(s => `${s.titulo ? `<h3>${ctbLink(s.titulo.link, s.titulo.t)}</h3>` : ''}<div class="btable ctb-rel"><table><thead><tr>${s.cols.map((c, i) => `<th${s.linhas[0] && s.linhas[0].cel[i].num ? ' class="ctb-num"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${s.linhas.map(l => `<tr class="${l.total ? 'ctb-total' : l.grupo || l.sub ? 'ctb-t' : ''}">${l.cel.map(cel).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}`;
 }

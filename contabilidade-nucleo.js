@@ -72,27 +72,52 @@ var Contab = (() => {
       var Plano = class {
         constructor(contas) {
           this.contas = contas.slice().sort((a, b) => compararCodigos(a.codigo, b.codigo));
-          this.nome = /* @__PURE__ */ new Map();
+          this.ref = /* @__PURE__ */ new Map();
           this.codigo = /* @__PURE__ */ new Map();
           this.reduzido = /* @__PURE__ */ new Map();
-          this.solto = /* @__PURE__ */ new Map();
+          this.nomes = /* @__PURE__ */ new Map();
+          this.soltos = /* @__PURE__ */ new Map();
           for (const c of this.contas) {
             const por = (m, k) => {
               if (k && !m.has(k)) m.set(k, c);
             };
-            por(this.nome, chave(c.nome));
+            const junta = (m, k) => {
+              if (!m.has(k)) m.set(k, []);
+              m.get(k).push(c);
+            };
+            if (!c.ref) c.ref = c.nome;
+            por(this.ref, chave(c.ref));
             por(this.codigo, c.codigo);
             por(this.reduzido, chave(c.reduzido));
-            por(this.solto, semAcento(c.nome).replace(/^@/, ""));
+            junta(this.nomes, chave(c.nome));
+            junta(this.soltos, semAcento(c.nome).replace(/^@/, ""));
           }
+          for (const c of this.contas) c.repetida = this.nomes.get(chave(c.nome)).length > 1;
+        }
+        /* Nome para mostrar e digitar: com o reduzido só quando há outra conta de mesmo nome. */
+        rotulo(c) {
+          return (this.nomes.get(chave(c.nome)) || []).length > 1 ? `${c.nome} (${c.reduzido})` : c.nome;
+        }
+        /* Contas de mesmo nome quando o texto, sozinho, não permite saber qual é. */
+        repetidas(ref) {
+          const s = String(ref || "").trim();
+          if (!s || s.startsWith("[[") || this.achar(s)) return [];
+          const l = this.nomes.get(chave(s)) || this.soltos.get(semAcento(s).replace(/^@/, "")) || [];
+          return l.length > 1 ? l : [];
         }
         /* Aceita link, nome (com ou sem @), código reduzido ou classificação. */
         achar(ref) {
           const s = String(ref || "").trim();
           const m = s.match(/^\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/);
-          if (m) return this.nome.get(chave(m[1].split("/").pop().replace(/\.md$/i, ""))) || null;
-          if (s.startsWith("@")) return this.nome.get(chave(s)) || this.solto.get(semAcento(s).replace(/^@/, "")) || null;
-          return this.reduzido.get(chave(s)) || this.codigo.get(s) || this.solto.get(semAcento(s)) || null;
+          if (m) return this.ref.get(chave(m[1].split("/").pop().replace(/\.md$/i, ""))) || null;
+          const porNome = (t) => {
+            const k = semAcento(t).replace(/^@/, ""), l = this.nomes.get(chave(t)) || this.soltos.get(k) || [];
+            if (l.length) return l.length === 1 ? l[0] : null;
+            const x = String(t).match(/^(.*\S)\s*\(([^()\s]+)\)$/);
+            return x ? (this.soltos.get(semAcento(x[1]).replace(/^@/, "")) || []).find((c) => chave(c.reduzido) === chave(x[2])) || null : null;
+          };
+          if (s.startsWith("@")) return porNome(s);
+          return this.reduzido.get(chave(s)) || this.codigo.get(s) || porNome(s);
         }
         filhos(cod) {
           return this.contas.filter((c) => paiDe(c.codigo) === cod);
@@ -124,13 +149,15 @@ var Contab = (() => {
             if (en) add(en);
             if (!c.tipo) add("o tipo deve ser Analítica ou Título.");
             if (!c.reduzido) add("falta o código reduzido.");
-            for (const [campo, rot] of [["codigo", "código"], ["reduzido", "código reduzido"], ["nome", "nome"]]) {
+            for (const [campo, rot] of [["codigo", "código"], ["reduzido", "código reduzido"]]) {
               const k = chave(c[campo]);
               if (!k) continue;
               if (vistos[campo].has(k)) add(`${rot} ${c[campo]} repetido em ${vistos[campo].get(k)}.`);
               else vistos[campo].set(k, c.nome);
             }
-            const p = paiDe(c.codigo);
+            const p = paiDe(c.codigo), kn = p + "|" + chave(c.nome);
+            if (vistos.nome.has(kn)) add(`nome repetido no mesmo grupo (códigos ${vistos.nome.get(kn)} e ${c.codigo}).`);
+            else vistos.nome.set(kn, c.codigo);
             if (p && !ec) {
               const pai = this.codigo.get(p);
               if (!pai) add(`não existe a conta superior de código ${p}.`);
@@ -220,7 +247,7 @@ var Contab = (() => {
       var novoId = () => "lc-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
       var limpar = (s) => String(s || "").replace(/\s+/g, " ").trim();
       function escreverLancamento(l) {
-        const conta = (c) => typeof c === "string" ? c : `[[${c.nome}]]`;
+        const conta = (c) => typeof c === "string" ? c : `[[${c.ref}]]`;
         const s = [`- Lançamento: ${limpar(l.historico)} ^${l.id || novoId()}`, `	- Data informada: [[${l.data}]]`];
         if (l.filial) s.push(`	- Filial: ${limpar(l.filial)}`);
         if (l.padrao) s.push(`	- Histórico padrão: ${limpar(l.padrao)}`);
@@ -236,8 +263,10 @@ var Contab = (() => {
         if (!data) erros.push(`Data informada inválida: ${l.dataTxt}.`);
         const partidas = l.partidas.map((p) => {
           const conta = plano.achar(p.conta);
-          if (!conta) erros.push(`Conta inexistente: ${p.conta || "(vazia)"}.`);
-          else if (conta.tipo !== "Analítica") erros.push(`A conta ${conta.nome} é título e não aceita lançamentos.`);
+          if (!conta) {
+            const rep = plano.repetidas(p.conta);
+            erros.push(rep.length ? `Há mais de uma conta chamada ${rep[0].nome}. Indique também o reduzido: ${rep.map((c2) => plano.rotulo(c2)).join(" ou ")}.` : `Conta inexistente: ${p.conta || "(vazia)"}.`);
+          } else if (conta.tipo !== "Analítica") erros.push(`A conta ${conta.nome} é título e não aceita lançamentos.`);
           if (!p.valor) erros.push(`Valor ausente, zerado ou inválido na conta ${p.conta || "(vazia)"}.`);
           return { dc: p.dc, conta, ref: p.conta, valor: p.valor };
         });
@@ -306,7 +335,7 @@ var Contab = (() => {
         return lancs.map((l) => ({ ...l, dataRel: d(l) })).sort((a, b) => a.dataRel < b.dataRel ? -1 : a.dataRel > b.dataRel ? 1 : a.diaNota < b.diaNota ? -1 : a.diaNota > b.diaNota ? 1 : a.ordem - b.ordem);
       }
       var cLanc = (l, t) => ({ t, link: l.diaNota + (l.id ? "#^" + l.id : "") });
-      var cConta = (c, t) => ({ t: t || c.nome, link: c.nome });
+      var cConta = (c, t) => ({ t: t || c.nome, link: c.ref });
       var num = (t) => ({ t, num: true });
       function relDiario(o) {
         const cols = ["Data", "Nº", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
@@ -354,10 +383,10 @@ var Contab = (() => {
               cr += p.valor;
             }
             const cp = [...new Set(l.partidas.filter((x) => x.dc !== p.dc).map((x) => x.conta))];
-            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), cp.length === 1 ? cConta(cp[0]) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
+            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
           }
           linhas.push({ total: true, cel: ["Total", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
-          secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.nome }, cols, linhas });
+          secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.ref }, cols, linhas });
         }
         return { titulo: "Livro razão", secoes, vazio: !secoes.length };
       }
