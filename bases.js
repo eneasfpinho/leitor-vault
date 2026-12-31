@@ -429,7 +429,7 @@ function baseRows(base, view, thisFile) {
   const rows = [];
   for (const [id, it] of IX.items) {
     if (it.f) continue;
-    const p = pathOf(id); if (hidden(p)) continue;
+    const p = pathOf(id); if (hidden(p) || ctbFora(p)) continue;
     const env = { file: bfile(id), thisFile, base };
     if (!bFilter(base.filters, env) || !bFilter(view.filters, env)) continue;
     rows.push(env);

@@ -776,7 +776,8 @@ function postProcess(root) {
   // Identificadores de bloco (^id) no fim de parágrafos e itens
   root.querySelectorAll('p, li').forEach(el => {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let last = null, t;
-    while ((t = w.nextNode())) last = t;
+    // num item de lista, o identificador vem antes dos subitens, que têm os seus próprios
+    while ((t = w.nextNode())) if (t.textContent.trim() && (el.tagName !== 'LI' || t.parentElement.closest('li') === el)) last = t;
     if (!last) return;
     const m = /\s\^([\w-]+)\s*$/.exec(last.textContent);
     if (m) { last.textContent = last.textContent.slice(0, m.index); el.dataset.block = m[1]; }
@@ -1366,7 +1367,8 @@ async function readFresh(id) {
   const txt = await g('/me/drive/items/' + encodeURIComponent(id) + '/content', { text: true });
   return { txt, etag: meta.eTag };
 }
-async function writeNote(id, txt, etag) {
+async function writeNote(id, txt, etag, antes) {
+  ctbProteger(id, txt, antes);
   await gw('/me/drive/items/' + encodeURIComponent(id) + '/content', txt, { 'Content-Type': 'text/plain; charset=utf-8', 'If-Match': etag });
   await idb.set('note:' + id, txt).catch(() => { });
   if (OFF.have[id] != null) { OFF.have[id] = txt.length; OFF.stale.delete(id); offSave(); }
@@ -1378,7 +1380,7 @@ async function modifyNote(id, fn) {
     const { txt, etag } = await readFresh(id);
     const out = fn(txt);
     if (out == null || out === txt) return txt;
-    try { await writeNote(id, out, etag); return out; }
+    try { await writeNote(id, out, etag, txt); return out; }
     catch (e) { if (e.status !== 412 || i === 2) throw e; }
   }
 }
@@ -1471,7 +1473,7 @@ async function viewEditor(id) {
     const b = $('#edsave'); b.disabled = true; b.textContent = 'Salvando…';
     const eol = cur.txt.includes('\r\n') ? '\r\n' : '\n';
     try {
-      await writeNote(id, ed.value.replace(/\r?\n/g, eol), cur.etag);
+      await writeNote(id, ed.value.replace(/\r?\n/g, eol), cur.etag, cur.txt);
       toast('Nota salva no OneDrive.'); currentNote = null; location.hash = noteHref(id);
     } catch (e) {
       if (e instanceof Redirecting) return;
@@ -1864,7 +1866,7 @@ function lstShow(box) {
 let altQtd = 100, altSyncT = 0;
 const altData = m => new Date(m).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 function altHTML() {
-  const ns = IX.notes.map(n => ({ n, m: (IX.items.get(n.id) || {}).m || 0 })).sort((a, b) => b.m - a.m);
+  const ns = IX.notes.filter(n => !ctbFora(n.path)).map(n => ({ n, m: (IX.items.get(n.id) || {}).m || 0 })).sort((a, b) => b.m - a.m);
   if (!ns.length) return '<p class="muted">Nenhuma nota no índice.</p>';
   const li = ({ n, m }) => { const it = IX.items.get(n.id); const href = n.base ? '#/b/' + encodeURIComponent(n.id) : noteHref(n.id);
     return `<li><a href="${href}">${n.base ? '🗃 ' : ''}${esc(n.name)}<span class="p">${m ? altData(m) + ' · ' : ''}${esc(dirOf(n.path) || '/')}</span></a></li>`; };
@@ -2080,6 +2082,7 @@ function search(q) {
   const score = key => key === whole ? 0 : key.startsWith(words[0]) ? 1 : 2;
   const out = []; searchAlias.clear();
   for (const n of IX.notes) {
+    if (ctbFora(n.path)) continue;
     if (words.every(w => n.key.includes(w))) { out.push({ n, s: score(n.key), len: n.name.length }); continue; }
     for (const a of noteAliases(n.id)) {
       const k = fold(a);
@@ -2106,6 +2109,7 @@ function viewHome(focus) {
       <h2 class="sec">Vault</h2>
       <ul class="list">
         <li><a href="#/pasta/${encodeURIComponent(IX.vaultId)}">📁 Navegar pelas pastas</a></li>
+        <li><a href="#/contabilidade">⚖ Contabilidade</a></li>
         <li><a href="#/config">⚙ Configurações</a></li>
       </ul>
       <p class="muted">${IX.notes.length.toLocaleString('pt-BR')} notas no índice${IX.t ? ', atualizado em ' + new Date(IX.t).toLocaleString('pt-BR') : ''}.</p>
@@ -2169,7 +2173,7 @@ async function viewNote(id, sub) {
     blNoteRead(id, raw);
     const { fm, body } = splitFM(raw);
     const html = renderMd(body, id, 0);
-    view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
+    view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
     const art = view().querySelector('.note');
     // O nome do arquivo só vira título quando a própria nota não tem nenhum título de nível 1.
     if (art.querySelector('h1:not(.ntitle)')) art.querySelector('.ntitle').remove();
@@ -2318,6 +2322,7 @@ async function route() {
     if (seg[0] === 'b' && seg[1]) return viewBase(decodeURIComponent(seg[1]), params.get('v'));
     if (seg[0] === 'editar' && seg[1]) return viewEditor(decodeURIComponent(seg[1]));
     if (seg[0] === 'pasta' && seg[1]) return viewFolder(decodeURIComponent(seg[1]));
+    if (seg[0] === 'contabilidade') return viewContabilidade();
     if (seg[0] === 'buscar') return viewHome(true);
     return viewHome(false);
   } catch (e) { if (!(e instanceof Redirecting)) showError(e); }

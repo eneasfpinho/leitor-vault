@@ -1,0 +1,414 @@
+/* Núcleo do plugin Contabilidade pessoal (gerado de src/nucleo.js; mesmo código dos relatórios do Obsidian). */
+var Contab = (() => {
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __commonJS = (cb, mod) => function __require() {
+    try {
+      return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+    } catch (e) {
+      throw mod = 0, e;
+    }
+  };
+
+  // src/nucleo.js
+  var require_nucleo = __commonJS({
+    "src/nucleo.js"(exports, module) {
+      var RE_SEG = /^[A-Za-z0-9]{1,5}$/;
+      var MAX_NIVEIS = 9;
+      var semAcento = (s) => String(s == null ? "" : s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+      var chave = (s) => String(s == null ? "" : s).normalize("NFC").toLowerCase().trim();
+      function lerValor(txt) {
+        let s = String(txt == null ? "" : txt).replace(/R\$/i, "").replace(/[\s\u00a0]/g, "");
+        if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s) || /^\d+(,\d{1,2})?$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
+        else if (!/^\d+\.\d{1,2}$/.test(s)) return null;
+        const [i, d = ""] = s.split(".");
+        const v = Number(i) * 100 + Number((d + "00").slice(0, 2));
+        return Number.isSafeInteger(v) ? v : null;
+      }
+      function fmtValor(c) {
+        const n = Math.abs(c);
+        return (c < 0 ? "-" : "") + String(Math.floor(n / 100)).replace(/\B(?=(\d{3})+$)/g, ".") + "," + String(n % 100).padStart(2, "0");
+      }
+      var fmtSaldo = (c) => c === 0 ? "0,00" : fmtValor(Math.abs(c)) + (c > 0 ? " D" : " C");
+      function dataValida(d) {
+        if (!/^\d{8}$/.test(d)) return false;
+        const a = +d.slice(0, 4), m = +d.slice(4, 6), x = +d.slice(6);
+        const t = new Date(Date.UTC(a, m - 1, x));
+        return a >= 1e3 && t.getUTCMonth() === m - 1 && t.getUTCDate() === x;
+      }
+      function lerData(txt) {
+        const s = String(txt || "").trim().replace(/^\[\[([^\]|#]+).*\]\]$/, "$1").trim();
+        let d = null, m;
+        if (/^\d{8}$/.test(s)) d = s;
+        else if (m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)) d = m[3] + m[2].padStart(2, "0") + m[1].padStart(2, "0");
+        else if (m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/)) d = m[1] + m[2] + m[3];
+        return d && dataValida(d) ? d : null;
+      }
+      var fmtData = (d) => `${d.slice(6)}/${d.slice(4, 6)}/${d.slice(0, 4)}`;
+      var isoData = (d) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+      var paiDe = (cod) => cod.includes(".") ? cod.slice(0, cod.lastIndexOf(".")) : "";
+      var nivelDe = (cod) => cod.split(".").length;
+      function erroCodigo(cod) {
+        const seg = String(cod || "").split(".");
+        if (seg.length > MAX_NIVEIS) return `O código aceita no máximo ${MAX_NIVEIS} níveis.`;
+        if (!seg.every((s) => RE_SEG.test(s))) return "Cada nível do código deve ter de 1 a 5 letras ou algarismos, com os níveis separados por ponto.";
+        return null;
+      }
+      function compararCodigos(a, b) {
+        const x = a.split("."), y = b.split(".");
+        for (let i = 0; i < Math.min(x.length, y.length); i++) {
+          if (x[i] === y[i]) continue;
+          if (/^\d+$/.test(x[i]) && /^\d+$/.test(y[i]) && +x[i] !== +y[i]) return +x[i] - +y[i];
+          return x[i] < y[i] ? -1 : 1;
+        }
+        return x.length - y.length;
+      }
+      function erroNome(nome) {
+        if (!/^@\S/.test(nome)) return "O nome da conta deve começar com @.";
+        if (/[\\/:*?"<>|#^[\]]/.test(nome)) return 'O nome não pode conter os caracteres \\ / : * ? " < > | # ^ [ ].';
+        if (/[. ]$/.test(nome)) return "O nome não pode terminar com ponto ou espaço.";
+        if (nome.length > 150) return "O nome é longo demais.";
+        return null;
+      }
+      var Plano = class {
+        constructor(contas) {
+          this.contas = contas.slice().sort((a, b) => compararCodigos(a.codigo, b.codigo));
+          this.nome = /* @__PURE__ */ new Map();
+          this.codigo = /* @__PURE__ */ new Map();
+          this.reduzido = /* @__PURE__ */ new Map();
+          this.solto = /* @__PURE__ */ new Map();
+          for (const c of this.contas) {
+            const por = (m, k) => {
+              if (k && !m.has(k)) m.set(k, c);
+            };
+            por(this.nome, chave(c.nome));
+            por(this.codigo, c.codigo);
+            por(this.reduzido, chave(c.reduzido));
+            por(this.solto, semAcento(c.nome).replace(/^@/, ""));
+          }
+        }
+        /* Aceita link, nome (com ou sem @), código reduzido ou classificação. */
+        achar(ref) {
+          const s = String(ref || "").trim();
+          const m = s.match(/^\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/);
+          if (m) return this.nome.get(chave(m[1].split("/").pop().replace(/\.md$/i, ""))) || null;
+          if (s.startsWith("@")) return this.nome.get(chave(s)) || this.solto.get(semAcento(s).replace(/^@/, "")) || null;
+          return this.reduzido.get(chave(s)) || this.codigo.get(s) || this.solto.get(semAcento(s)) || null;
+        }
+        filhos(cod) {
+          return this.contas.filter((c) => paiDe(c.codigo) === cod);
+        }
+        descendentes(cod) {
+          return this.contas.filter((c) => c.codigo.startsWith(cod + "."));
+        }
+        proximoReduzido() {
+          let n = 0;
+          for (const c of this.contas) if (/^\d+$/.test(c.reduzido)) n = Math.max(n, +c.reduzido);
+          return String(n + 1);
+        }
+        proximoCodigo(pai) {
+          const f = this.filhos(pai).map((c) => c.codigo.split(".").pop()).filter((s) => /^\d+$/.test(s));
+          let larg = [1, 2, 3, 4, 4, 4, 4, 4, 4][pai ? nivelDe(pai) : 0] || 4, n = 0;
+          for (const s of f) if (+s >= n) {
+            n = +s;
+            larg = Math.max(s.length, String(n + 1).length);
+          }
+          return (pai ? pai + "." : "") + String(n + 1).padStart(larg, "0");
+        }
+        erros() {
+          const e = [], vistos = { codigo: /* @__PURE__ */ new Map(), reduzido: /* @__PURE__ */ new Map(), nome: /* @__PURE__ */ new Map() };
+          for (const c of this.contas) {
+            const add = (t) => e.push({ conta: c, texto: `${c.nome}: ${t}` });
+            const ec = erroCodigo(c.codigo);
+            if (ec) add(ec);
+            const en = erroNome(c.nome);
+            if (en) add(en);
+            if (!c.tipo) add("o tipo deve ser Analítica ou Título.");
+            if (!c.reduzido) add("falta o código reduzido.");
+            for (const [campo, rot] of [["codigo", "código"], ["reduzido", "código reduzido"], ["nome", "nome"]]) {
+              const k = chave(c[campo]);
+              if (!k) continue;
+              if (vistos[campo].has(k)) add(`${rot} ${c[campo]} repetido em ${vistos[campo].get(k)}.`);
+              else vistos[campo].set(k, c.nome);
+            }
+            const p = paiDe(c.codigo);
+            if (p && !ec) {
+              const pai = this.codigo.get(p);
+              if (!pai) add(`não existe a conta superior de código ${p}.`);
+              else if (pai.tipo === "Analítica") add(`a conta superior ${pai.nome} é analítica e não aceita contas filhas.`);
+            }
+          }
+          return e;
+        }
+      };
+      var RE_LANC = /^[-*+]\s+(?:\*\*)?Lançamento(?:\*\*)?\s*:\s*(.*?)(?:\s+\^([A-Za-z0-9-]+))?\s*$/i;
+      var RE_ID_SO = /^\^([A-Za-z0-9-]+)$/;
+      var RE_PARTIDA = /^(D|C|Débito|Crédito|Conta devedora|Conta credora)(?:\s*:\s*|\s+(?=\[\[|@|\d))(.*)$/i;
+      var RE_CAMPO = /^(Data informada|Filial|Histórico padrão|Documento|Fornecedor)\s*:\s*(.*)$/i;
+      var RE_PLANILHA = /!?\[\[([^\]|#]+\.(?:xlsx|xlsm|csv))(?:[|#][^\]]*)?\]\]|\[[^\]]*\]\(<?([^)>]+\.(?:xlsx|xlsm|csv))>?\)/i;
+      var CAMPOS = { "data informada": "dataTxt", filial: "filial", "histórico padrão": "padrao", documento: "documento", fornecedor: "fornecedor" };
+      function lerPartida(txt) {
+        const s = txt.trim();
+        let m = s.match(/^(\[\[[^\]]+\]\])\s*(.*)$/);
+        if (!m) {
+          m = s.match(/^(.*?)\s+((?:R\$\s*)?[\d.,]+)$/i);
+          if (!m) return { conta: s, valor: null };
+        }
+        return { conta: m[1].trim(), valor: lerValor(m[2]) };
+      }
+      function acharSecoes(linhas, titulo) {
+        const alvo = semAcento(titulo), saida = [];
+        let i = 0, cerca = null, aberta = null;
+        if (linhas[0] === "---") {
+          const f = linhas.indexOf("---", 1);
+          if (f > 0) i = f + 1;
+        }
+        for (; i < linhas.length; i++) {
+          const c = linhas[i].match(/^\s*(`{3,}|~{3,})/);
+          if (c) {
+            if (!cerca) cerca = c[1];
+            else if (c[1][0] === cerca[0] && c[1].length >= cerca.length) cerca = null;
+            continue;
+          }
+          if (cerca) continue;
+          const h = linhas[i].match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+          if (!h) continue;
+          if (aberta && h[1].length <= aberta.nivel) {
+            aberta.fim = i;
+            saida.push(aberta);
+            aberta = null;
+          }
+          if (!aberta && semAcento(h[2].replace(/^\[\[(?:[^\]|]*\|)?([^\]]*)\]\]$/, "$1")) === alvo) aberta = { ini: i, fim: linhas.length, nivel: h[1].length };
+        }
+        if (aberta) saida.push(aberta);
+        return saida;
+      }
+      function lerDiario(texto, titulo) {
+        const linhas = texto.replace(/\r\n/g, "\n").split("\n");
+        const secoes = acharSecoes(linhas, titulo), lancs = [], orfas = [], planilhas = [];
+        linhas.forEach((l, i) => {
+          const m = l.match(RE_PLANILHA);
+          if (m) planilhas.push({ linha: i, raw: l, alvo: m[1] || decodeURIComponent(m[2].replace(/%(?![0-9a-f]{2})/gi, "%25")), convertida: /\(convertida em \d+ lançamento/.test(l), naSecao: secoes.some((s) => i > s.ini && i < s.fim) });
+        });
+        for (const s of secoes) {
+          for (let i = s.ini + 1; i < s.fim; i++) {
+            const cab = linhas[i].match(RE_LANC);
+            if (!cab) {
+              const f = linhas[i].match(/^\s*[-*+]\s+(.*)$/);
+              if (f && RE_PARTIDA.test(f[1])) orfas.push({ linha: i, raw: linhas[i] });
+              continue;
+            }
+            let fim = i + 1;
+            for (let j = i + 1; j < s.fim; j++) {
+              if (/^\s+\S/.test(linhas[j])) fim = j + 1;
+              else if (linhas[j].trim() !== "") break;
+            }
+            const so = cab[1].match(RE_ID_SO);
+            const l = { ini: i, fim, raw: linhas.slice(i, fim).join("\n"), historico: so ? "" : cab[1].trim(), id: so ? so[1] : cab[2] || "", dataTxt: "", filial: "", padrao: "", documento: "", fornecedor: "", partidas: [], extras: [] };
+            for (let j = i + 1; j < fim; j++) {
+              const c = linhas[j].match(/^\s+[-*+]\s+(.*?)\s*$/);
+              let m;
+              if (c && (m = c[1].match(RE_CAMPO))) l[CAMPOS[m[1].toLowerCase().normalize("NFC")]] = m[2];
+              else if (c && (m = c[1].match(RE_PARTIDA))) l.partidas.push({ dc: /^(d|conta d)/i.test(m[1]) ? "D" : "C", ...lerPartida(m[2]) });
+              else if (linhas[j].trim()) l.extras.push(linhas[j]);
+            }
+            lancs.push(l);
+            i = fim - 1;
+          }
+        }
+        return { linhas, secoes, lancs, orfas, planilhas };
+      }
+      var novoId = () => "lc-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      var limpar = (s) => String(s || "").replace(/\s+/g, " ").trim();
+      function escreverLancamento(l) {
+        const conta = (c) => typeof c === "string" ? c : `[[${c.nome}]]`;
+        const s = [`- Lançamento: ${limpar(l.historico)} ^${l.id || novoId()}`, `	- Data informada: [[${l.data}]]`];
+        if (l.filial) s.push(`	- Filial: ${limpar(l.filial)}`);
+        if (l.padrao) s.push(`	- Histórico padrão: ${limpar(l.padrao)}`);
+        if (l.documento) s.push(`	- Documento: ${limpar(l.documento)}`);
+        if (l.fornecedor) s.push(`	- Fornecedor: ${limpar(l.fornecedor)}`);
+        for (const dc of ["D", "C"]) for (const p of l.partidas) if (p.dc === dc) s.push(`	- ${dc}: ${conta(p.conta)} ${fmtValor(p.valor)}`);
+        return s.concat(l.extras || []).join("\n");
+      }
+      var somar = (ps, dc) => ps.reduce((t, p) => t + (p.dc === dc ? p.valor || 0 : 0), 0);
+      function analisar(l, plano, acharFilial, diaNota) {
+        const erros = [];
+        const data = l.dataTxt ? lerData(l.dataTxt) : diaNota;
+        if (!data) erros.push(`Data informada inválida: ${l.dataTxt}.`);
+        const partidas = l.partidas.map((p) => {
+          const conta = plano.achar(p.conta);
+          if (!conta) erros.push(`Conta inexistente: ${p.conta || "(vazia)"}.`);
+          else if (conta.tipo !== "Analítica") erros.push(`A conta ${conta.nome} é título e não aceita lançamentos.`);
+          if (!p.valor) erros.push(`Valor ausente, zerado ou inválido na conta ${p.conta || "(vazia)"}.`);
+          return { dc: p.dc, conta, ref: p.conta, valor: p.valor };
+        });
+        if (!partidas.some((p) => p.dc === "D")) erros.push("Falta a conta devedora.");
+        if (!partidas.some((p) => p.dc === "C")) erros.push("Falta a conta credora.");
+        const d = somar(partidas, "D"), c = somar(partidas, "C");
+        if (d !== c) erros.push(`Débitos (${fmtValor(d)}) diferentes dos créditos (${fmtValor(c)}).`);
+        if (!limpar(l.historico)) erros.push("Falta o histórico.");
+        const filial = l.filial ? acharFilial(l.filial) : null;
+        if (l.filial && !filial) erros.push(`Filial inexistente: ${l.filial}.`);
+        return { ...l, data, diaNota, partidas, filialObj: filial, erros };
+      }
+      function inserirNaSecao(texto, titulo, blocos) {
+        const nl = texto.includes("\r\n") ? "\r\n" : "\n";
+        const { linhas, secoes, lancs } = lerDiario(texto, titulo);
+        const novas = blocos.join("\n").split("\n");
+        if (secoes.length) {
+          const s = secoes[0], doBloco = lancs.filter((l) => l.ini > s.ini && l.fim <= s.fim);
+          let pos;
+          if (doBloco.length) pos = doBloco[doBloco.length - 1].fim;
+          else {
+            pos = s.fim;
+            while (pos > s.ini + 1 && !linhas[pos - 1].trim()) pos--;
+            novas.unshift("");
+          }
+          if (pos < linhas.length && linhas[pos].trim()) novas.push("");
+          linhas.splice(pos, 0, ...novas);
+        } else {
+          let pos = acharSecoes(linhas, "Veja")[0]?.ini;
+          if (pos === void 0) {
+            pos = linhas.length;
+            while (pos > 0 && !linhas[pos - 1].trim()) pos--;
+            linhas.length = pos;
+          }
+          const antes = pos > 0 && linhas[pos - 1].trim() ? [""] : [];
+          linhas.splice(pos, 0, ...antes, `# ${titulo}`, "", ...novas, "");
+        }
+        return linhas.join(nl);
+      }
+      function localizar(lido, alvo) {
+        if (lido.lancs[alvo.ordem]?.raw === alvo.raw) return alvo.ordem;
+        const c = lido.lancs.map((l, i) => i).filter((i) => lido.lancs[i].raw === alvo.raw);
+        if (c.length === 1) return c[0];
+        throw new Error("O lançamento foi alterado no diário depois de aberto. Nada foi gravado; abra-o novamente.");
+      }
+      function trocarLancamento(texto, titulo, alvo, bloco) {
+        const nl = texto.includes("\r\n") ? "\r\n" : "\n", lido = lerDiario(texto, titulo);
+        const l = lido.lancs[localizar(lido, alvo)];
+        lido.linhas.splice(l.ini, l.fim - l.ini, ...bloco === null ? [] : bloco.split("\n"));
+        return lido.linhas.join(nl);
+      }
+      function moverLancamento(texto, titulo, alvo, passo) {
+        const nl = texto.includes("\r\n") ? "\r\n" : "\n", lido = lerDiario(texto, titulo);
+        const i = localizar(lido, alvo), j = i + passo;
+        if (j < 0 || j >= lido.lancs.length) return texto;
+        const a = lido.lancs[Math.min(i, j)], b = lido.lancs[Math.max(i, j)], L = lido.linhas;
+        return [...L.slice(0, a.ini), ...L.slice(b.ini, b.fim), ...L.slice(a.fim, b.ini), ...L.slice(a.ini, a.fim), ...L.slice(b.fim)].join(nl);
+      }
+      function comporHistorico(modelo, dados) {
+        const v = { documento: dados.documento, fornecedor: dados.fornecedor, "conta devedora": dados.devedora, "conta credora": dados.credora };
+        return limpar(String(modelo || "").replace(/\{([^}]+)\}/g, (t, k) => semAcento(k) in v ? v[semAcento(k)] || "" : t));
+      }
+      var nomesContas = (ps, dc) => [...new Set(ps.filter((p) => p.dc === dc && p.conta).map((p) => p.conta.nome.replace(/^@/, "")))].join(", ");
+      function ordenar(lancs, criterio) {
+        const d = (l) => criterio === "lancamento" ? l.diaNota : l.data;
+        return lancs.map((l) => ({ ...l, dataRel: d(l) })).sort((a, b) => a.dataRel < b.dataRel ? -1 : a.dataRel > b.dataRel ? 1 : a.diaNota < b.diaNota ? -1 : a.diaNota > b.diaNota ? 1 : a.ordem - b.ordem);
+      }
+      var cLanc = (l, t) => ({ t, link: l.diaNota + (l.id ? "#^" + l.id : "") });
+      var cConta = (c, t) => ({ t: t || c.nome, link: c.nome });
+      var num = (t) => ({ t, num: true });
+      function relDiario(o) {
+        const cols = ["Data", "Nº", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
+        let n = 0, td = 0, tc = 0;
+        for (const l of o.lancs) {
+          if (l.dataRel < o.ini || l.dataRel > o.fim) continue;
+          n++;
+          [...l.partidas.filter((p) => p.dc === "D"), ...l.partidas.filter((p) => p.dc === "C")].forEach((p, i) => {
+            if (p.dc === "D") td += p.valor;
+            else tc += p.valor;
+            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : String(n), p.conta.codigo, cConta(p.conta), i ? "" : l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
+          });
+        }
+        if (n) linhas.push({ total: true, cel: ["Total", "", "", "", "", num(fmtValor(td)), num(fmtValor(tc))] });
+        return { titulo: "Livro diário", secoes: [{ cols, linhas }], vazio: !n };
+      }
+      function contasEscolhidas(plano, escolhidas) {
+        const an = plano.contas.filter((c) => c.tipo === "Analítica");
+        if (!escolhidas || !escolhidas.length) return an;
+        return an.filter((c) => escolhidas.some((e) => c.codigo === e.codigo || c.codigo.startsWith(e.codigo + ".")));
+      }
+      function relRazao(o) {
+        const cols = ["Data", "Contrapartida", "Histórico", "Débito", "Crédito", "Saldo"], secoes = [];
+        const alvo = contasEscolhidas(o.plano, o.contas), mov = new Map(alvo.map((c) => [c, { ant: 0, itens: [] }]));
+        for (const l of o.lancs) {
+          if (l.dataRel > o.fim) continue;
+          for (const p of l.partidas) {
+            const m = mov.get(p.conta);
+            if (!m) continue;
+            if (l.dataRel < o.ini) m.ant += p.dc === "D" ? p.valor : -p.valor;
+            else m.itens.push([l, p]);
+          }
+        }
+        for (const c of alvo) {
+          const m = mov.get(c);
+          if (!m.itens.length && !m.ant && !(o.contas && o.contas.length && !o.ocultarZeradas)) continue;
+          let s = m.ant, d = 0, cr = 0;
+          const linhas = [{ sub: true, cel: ["", "", "Saldo anterior", num(""), num(""), num(fmtSaldo(s))] }];
+          for (const [l, p] of m.itens) {
+            if (p.dc === "D") {
+              s += p.valor;
+              d += p.valor;
+            } else {
+              s -= p.valor;
+              cr += p.valor;
+            }
+            const cp = [...new Set(l.partidas.filter((x) => x.dc !== p.dc).map((x) => x.conta))];
+            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), cp.length === 1 ? cConta(cp[0]) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
+          }
+          linhas.push({ total: true, cel: ["Total", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
+          secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.nome }, cols, linhas });
+        }
+        return { titulo: "Livro razão", secoes, vazio: !secoes.length };
+      }
+      function relBalancete(o) {
+        const cols = ["Código", "Reduzido", "Conta", "Saldo anterior", "Débito", "Crédito", "Saldo atual"];
+        const s = new Map(o.plano.contas.map((c) => [c.codigo, { ant: 0, d: 0, c: 0, mov: false }])), t = { ant: 0, d: 0, c: 0 };
+        for (const l of o.lancs) {
+          if (l.dataRel > o.fim) continue;
+          for (const p of l.partidas) {
+            const lancar = (x) => {
+              x.mov = true;
+              if (l.dataRel < o.ini) x.ant += p.dc === "D" ? p.valor : -p.valor;
+              else if (p.dc === "D") x.d += p.valor;
+              else x.c += p.valor;
+            };
+            lancar(t);
+            for (let k = p.conta.codigo; k; k = paiDe(k)) if (s.has(k)) lancar(s.get(k));
+          }
+        }
+        const linhas = [];
+        for (const c of o.plano.contas) {
+          const x = s.get(c.codigo), nv = nivelDe(c.codigo);
+          if (o.nivel && nv > o.nivel) continue;
+          if (o.ocultarZeradas && !x.ant && !x.d && !x.c) continue;
+          linhas.push({ grupo: c.tipo !== "Analítica", cel: [c.codigo, c.reduzido, { ...cConta(c), recuo: nv - 1 }, num(fmtSaldo(x.ant)), num(fmtValor(x.d)), num(fmtValor(x.c)), num(fmtSaldo(x.ant + x.d - x.c))] });
+        }
+        const vazio = !linhas.length;
+        if (!vazio) linhas.push({ total: true, cel: ["Total", "", "", num(fmtSaldo(t.ant)), num(fmtValor(t.d)), num(fmtValor(t.c)), num(fmtSaldo(t.ant + t.d - t.c))] });
+        return { titulo: "Balancete", secoes: [{ cols, linhas }], vazio };
+      }
+      function relatorioMarkdown(r) {
+        const esc = (t) => String(t).replace(/\|/g, "\\|");
+        const cel = (c, neg) => {
+          if (typeof c === "string") c = { t: c };
+          let x = c.link ? c.link === c.t ? `[[${c.t}]]` : `[[${c.link}\\|${esc(c.t)}]]` : esc(c.t);
+          if (neg && x) x = `**${x}**`;
+          return "&nbsp;".repeat((c.recuo || 0) * 3) + x;
+        };
+        const s = [];
+        for (const sec of r.secoes) {
+          if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
+          s.push("| " + sec.cols.join(" | ") + " |");
+          const ult = sec.linhas[0] ? sec.linhas[0].cel : [];
+          s.push("| " + sec.cols.map((_, i) => ult[i] && ult[i].num ? "---:" : "---").join(" | ") + " |");
+          for (const l of sec.linhas) s.push("| " + l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)).join(" | ") + " |");
+          s.push("");
+        }
+        return s.join("\n");
+      }
+      module.exports = { semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, novoId, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
+    }
+  });
+  return require_nucleo();
+})();

@@ -176,3 +176,16 @@ body.vw-on{overflow:hidden}
 .tarlist .tar-venc{display:block;font-size:12px;color:var(--muted)}.tarlist .tar-venc.atraso{color:#c0392b}
 .tarlist li.tar-c a,.tarlist li.tar-x a{color:var(--muted);text-decoration:line-through}
 .tarfeitas summary{padding:10px 4px;color:var(--muted);cursor:pointer}
+/* Contabilidade (somente leitura) */
+.ctb-abas{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 12px}.ctb-abas .btn{margin:0;padding:9px 12px;font-size:15px}
+.ctb-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.ctb-form label{display:flex;flex-direction:column;gap:3px;font-size:14px;color:var(--muted);min-width:0}
+.ctb-form select,.ctb-form input{font-size:16px;padding:9px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);width:100%;min-width:0}
+.ctb-chip.btn{padding:6px 10px;font-size:14px}
+.ctb-rel table{font-variant-numeric:tabular-nums}.ctb-num{text-align:right!important;white-space:nowrap}
+.ctb-rel tr.ctb-t td,.ctb-rel tr.ctb-total td{font-weight:600}.ctb-rel tr.ctb-total td{background:var(--soft)}
+.ctb-rel a,.ctb-arv a{text-decoration:none}
+.ctb-arv{font-family:ui-monospace,Consolas,"Roboto Mono",monospace;font-size:14px;overflow-x:auto}
+.ctb-c{display:flex;align-items:center;gap:6px;min-height:36px;white-space:nowrap}
+.ctb-c{padding-left:calc(var(--n)*14px)}.ctb-c.ctb-t{font-weight:700}.ctb-c a{color:var(--fg)}
+.ctb-c button,.ctb-c i{flex:0 0 28px;height:28px}.ctb-c button{border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--accent);font:inherit;line-height:1;padding:0}
