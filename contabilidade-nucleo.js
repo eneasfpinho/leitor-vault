@@ -109,7 +109,10 @@ var Contab = (() => {
         achar(ref) {
           const s = String(ref || "").trim();
           const m = s.match(/^\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/);
-          if (m) return this.ref.get(chave(m[1].split("/").pop().replace(/\.md$/i, ""))) || null;
+          if (m) {
+            const k = chave(m[1].split("/").pop().replace(/\.md$/i, "")), l = this.nomes.get(k) || [];
+            return this.ref.get(k) || (l.length === 1 ? l[0] : null);
+          }
           const porNome = (t) => {
             const k = semAcento(t).replace(/^@/, ""), l = this.nomes.get(chave(t)) || this.soltos.get(k) || [];
             if (l.length) return l.length === 1 ? l[0] : null;
@@ -244,11 +247,21 @@ var Contab = (() => {
         }
         return { linhas, secoes, lancs, orfas, planilhas };
       }
-      var novoId = () => "lc-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      var SEM_NUMERO = "?";
+      var numeroDe = (id, dia) => {
+        const m = String(id || "").match(/^(\d{8})-(\d+)$/);
+        return m && m[1] === dia ? +m[2] : 0;
+      };
+      var idDoDia = (dia, n) => `${dia}-${String(n).padStart(3, "0")}`;
+      var idATrocar = (id, dia) => !id || /^lc-/.test(id) || /^\d{8}-\d+$/.test(id) && !id.startsWith(dia + "-");
+      function numerar(texto, titulo, blocos, dia) {
+        let n = Math.max(0, ...lerDiario(texto, titulo).lancs.map((l) => numeroDe(l.id, dia)));
+        return blocos.map((b) => b === null ? b : b.replace(/^(.*) \^\?$/m, (t, a) => `${a} ^${idDoDia(dia, ++n)}`));
+      }
       var limpar = (s) => String(s || "").replace(/\s+/g, " ").trim();
       function escreverLancamento(l) {
         const conta = (c) => typeof c === "string" ? c : `[[${c.ref}]]`;
-        const s = [`- Lançamento: ${limpar(l.historico)} ^${l.id || novoId()}`, `	- Data informada: [[${l.data}]]`];
+        const s = [`- Lançamento: ${limpar(l.historico)} ^${l.id || SEM_NUMERO}`, `	- Data informada: [[${l.data}]]`];
         if (l.filial) s.push(`	- Filial: ${limpar(l.filial)}`);
         if (l.padrao) s.push(`	- Histórico padrão: ${limpar(l.padrao)}`);
         if (l.documento) s.push(`	- Documento: ${limpar(l.documento)}`);
@@ -279,7 +292,8 @@ var Contab = (() => {
         if (l.filial && !filial) erros.push(`Filial inexistente: ${l.filial}.`);
         return { ...l, data, diaNota, partidas, filialObj: filial, erros };
       }
-      function inserirNaSecao(texto, titulo, blocos) {
+      function inserirNaSecao(texto, titulo, blocos, dia) {
+        blocos = numerar(texto, titulo, blocos, dia);
         const nl = texto.includes("\r\n") ? "\r\n" : "\n";
         const { linhas, secoes, lancs } = lerDiario(texto, titulo);
         const novas = blocos.join("\n").split("\n");
@@ -312,7 +326,8 @@ var Contab = (() => {
         if (c.length === 1) return c[0];
         throw new Error("O lançamento foi alterado no diário depois de aberto. Nada foi gravado; abra-o novamente.");
       }
-      function trocarLancamento(texto, titulo, alvo, bloco) {
+      function trocarLancamento(texto, titulo, alvo, bloco, dia) {
+        [bloco] = numerar(texto, titulo, [bloco], dia);
         const nl = texto.includes("\r\n") ? "\r\n" : "\n", lido = lerDiario(texto, titulo);
         const l = lido.lancs[localizar(lido, alvo)];
         lido.linhas.splice(l.ini, l.fim - l.ini, ...bloco === null ? [] : bloco.split("\n"));
@@ -338,7 +353,7 @@ var Contab = (() => {
       var cConta = (c, t) => ({ t: t || c.nome, link: c.ref });
       var num = (t) => ({ t, num: true });
       function relDiario(o) {
-        const cols = ["Data", "Nº", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
+        const cols = ["Data", "Lançamento", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
         let n = 0, td = 0, tc = 0;
         for (const l of o.lancs) {
           if (l.dataRel < o.ini || l.dataRel > o.fim) continue;
@@ -346,7 +361,7 @@ var Contab = (() => {
           [...l.partidas.filter((p) => p.dc === "D"), ...l.partidas.filter((p) => p.dc === "C")].forEach((p, i) => {
             if (p.dc === "D") td += p.valor;
             else tc += p.valor;
-            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : String(n), p.conta.codigo, cConta(p.conta), i ? "" : l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
+            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : { t: l.id, fixo: true }, p.conta.codigo, cConta(p.conta), i ? "" : l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
           });
         }
         if (n) linhas.push({ total: true, cel: ["Total", "", "", "", "", num(fmtValor(td)), num(fmtValor(tc))] });
@@ -358,7 +373,7 @@ var Contab = (() => {
         return an.filter((c) => escolhidas.some((e) => c.codigo === e.codigo || c.codigo.startsWith(e.codigo + ".")));
       }
       function relRazao(o) {
-        const cols = ["Data", "Contrapartida", "Histórico", "Débito", "Crédito", "Saldo"], secoes = [];
+        const cols = ["Data", "Lançamento", "Contrapartida", "Histórico", "Débito", "Crédito", "Saldo"], secoes = [];
         const alvo = contasEscolhidas(o.plano, o.contas), mov = new Map(alvo.map((c) => [c, { ant: 0, itens: [] }]));
         for (const l of o.lancs) {
           if (l.dataRel > o.fim) continue;
@@ -373,7 +388,7 @@ var Contab = (() => {
           const m = mov.get(c);
           if (!m.itens.length && !m.ant && !(o.contas && o.contas.length && !o.ocultarZeradas)) continue;
           let s = m.ant, d = 0, cr = 0;
-          const linhas = [{ sub: true, cel: ["", "", "Saldo anterior", num(""), num(""), num(fmtSaldo(s))] }];
+          const linhas = [{ sub: true, cel: ["", "", "", "Saldo anterior", num(""), num(""), num(fmtSaldo(s))] }];
           for (const [l, p] of m.itens) {
             if (p.dc === "D") {
               s += p.valor;
@@ -383,9 +398,9 @@ var Contab = (() => {
               cr += p.valor;
             }
             const cp = [...new Set(l.partidas.filter((x) => x.dc !== p.dc).map((x) => x.conta))];
-            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
+            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), { t: l.id, fixo: true }, cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
           }
-          linhas.push({ total: true, cel: ["Total", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
+          linhas.push({ total: true, cel: ["Total", "", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
           secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.ref }, cols, linhas });
         }
         return { titulo: "Livro razão", secoes, vazio: !secoes.length };
@@ -436,7 +451,7 @@ var Contab = (() => {
         }
         return s.join("\n");
       }
-      module.exports = { semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, novoId, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
+      module.exports = { semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
     }
   });
   return require_nucleo();
