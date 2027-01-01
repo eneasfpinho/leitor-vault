@@ -2172,7 +2172,7 @@ async function viewNote(id, sub) {
     if (currentNote !== id) return;
     blNoteRead(id, raw);
     let { fm, body } = splitFM(raw);
-    if (ctbRelatorio(pathOf(id), fm)) body = body.replace(/\u00a0/g, '&nbsp;'); // recuo das contas no balancete
+    if (ctbRelatorio(pathOf(id), fm)) body = body.replace(/\u00a0/g, '&nbsp;'); // largura das colunas numéricas
     const html = renderMd(body, id, 0);
     view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
     if (ctbRelatorio(pathOf(id), fm)) view().querySelector('article.note').classList.add('ctb-mono');

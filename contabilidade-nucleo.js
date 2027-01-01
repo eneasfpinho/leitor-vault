@@ -352,6 +352,18 @@ var Contab = (() => {
       var cLanc = (l, t) => ({ t, link: l.diaNota + (l.id ? "#^" + l.id : "") });
       var cConta = (c, t) => ({ t: t || c.nome, link: c.ref });
       var num = (t) => ({ t, num: true });
+      function igualarColunas(r) {
+        const txt = (c) => typeof c === "string" ? c : c.t;
+        let n = 0;
+        for (const s of r.secoes) {
+          s.num = s.cols.map((_, i) => s.linhas.some((l) => l.cel[i] && l.cel[i].num));
+          s.num.forEach((e, i) => {
+            if (e) n = Math.max(n, s.cols[i].length, ...s.linhas.map((l) => txt(l.cel[i]).length));
+          });
+        }
+        for (const s of r.secoes) s.cols = s.cols.map((c, i) => s.num[i] ? c.replace(/ /g, " ").padStart(n, " ") : c);
+        return r;
+      }
       function relDiario(o) {
         const cols = ["Data", "Lançamento", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
         let n = 0, td = 0, tc = 0;
@@ -365,7 +377,7 @@ var Contab = (() => {
           });
         }
         if (n) linhas.push({ total: true, cel: ["Total", "", "", "", "", num(fmtValor(td)), num(fmtValor(tc))] });
-        return { titulo: "Livro diário", secoes: [{ cols, linhas }], vazio: !n };
+        return igualarColunas({ titulo: "Livro diário", secoes: [{ cols, linhas }], vazio: !n });
       }
       function contasEscolhidas(plano, escolhidas) {
         const an = plano.contas.filter((c) => c.tipo === "Analítica");
@@ -403,10 +415,10 @@ var Contab = (() => {
           linhas.push({ total: true, cel: ["Total", "", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
           secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.ref }, cols, linhas });
         }
-        return { titulo: "Livro razão", secoes, vazio: !secoes.length };
+        return igualarColunas({ titulo: "Livro razão", secoes, vazio: !secoes.length });
       }
       function relBalancete(o) {
-        const cols = ["Código", "Reduzido", "Conta", "Saldo anterior", "Débito", "Crédito", "Saldo atual"];
+        const cols = ["Reduzido", "Código", "Conta", "Saldo ant.", "Débito", "Crédito", "Saldo atual"];
         const s = new Map(o.plano.contas.map((c) => [c.codigo, { ant: 0, d: 0, c: 0, mov: false }])), t = { ant: 0, d: 0, c: 0 };
         for (const l of o.lancs) {
           if (l.dataRel > o.fim) continue;
@@ -426,11 +438,11 @@ var Contab = (() => {
           const x = s.get(c.codigo), nv = nivelDe(c.codigo);
           if (o.nivel && nv > o.nivel) continue;
           if (o.ocultarZeradas && !x.ant && !x.d && !x.c) continue;
-          linhas.push({ grupo: c.tipo !== "Analítica", cel: [c.codigo, c.reduzido, { ...cConta(c), recuo: nv - 1 }, num(fmtSaldo(x.ant)), num(fmtValor(x.d)), num(fmtValor(x.c)), num(fmtSaldo(x.ant + x.d - x.c))] });
+          linhas.push({ grupo: c.tipo !== "Analítica", cel: [c.reduzido, c.codigo, cConta(c), num(fmtSaldo(x.ant)), num(fmtValor(x.d)), num(fmtValor(x.c)), num(fmtSaldo(x.ant + x.d - x.c))] });
         }
         const vazio = !linhas.length;
         if (!vazio) linhas.push({ total: true, cel: ["Total", "", "", num(fmtSaldo(t.ant)), num(fmtValor(t.d)), num(fmtValor(t.c)), num(fmtSaldo(t.ant + t.d - t.c))] });
-        return { titulo: "Balancete", secoes: [{ cols, linhas }], vazio };
+        return igualarColunas({ titulo: "Balancete", secoes: [{ cols, linhas }], vazio });
       }
       function relatorioMarkdown(r) {
         const esc = (t) => String(t).replace(/\|/g, "\\|");
@@ -438,14 +450,14 @@ var Contab = (() => {
           if (typeof c === "string") c = { t: c };
           let x = c.link ? c.link === c.t ? `[[${c.t}]]` : `[[${c.link}\\|${esc(c.t)}]]` : esc(c.t);
           if (neg && x) x = `**${x}**`;
-          return " ".repeat((c.recuo || 0) * 3) + x;
+          return x;
         };
-        const s = [];
-        for (const sec of r.secoes) {
+        const s = [], tabs = r.secoes.map((sec) => [sec.cols.slice(), ...sec.linhas.map((l) => l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)))]);
+        const maior = Math.max(0, ...r.secoes.flatMap((sec, k) => tabs[k].flatMap((l) => l.filter((_, i) => sec.num[i]).map((x) => x.length))));
+        for (const [k, sec] of r.secoes.entries()) {
           if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
-          const ult = sec.linhas[0] ? sec.linhas[0].cel : [], num2 = sec.cols.map((_, i) => !!(ult[i] && ult[i].num));
-          const tab = [sec.cols.slice(), ...sec.linhas.map((l) => l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)))];
-          const larg = sec.cols.map((_, i) => Math.max(4, ...tab.map((l) => l[i].length)));
+          const num2 = sec.num, tab = tabs[k];
+          const larg = sec.cols.map((_, i) => num2[i] ? maior : Math.max(4, ...tab.map((l) => l[i].length)));
           const linha = (l) => "| " + l.map((x, i) => num2[i] ? x.padStart(larg[i]) : x.padEnd(larg[i])).join(" | ") + " |";
           s.push(linha(tab[0]), "| " + larg.map((n, i) => num2[i] ? "-".repeat(n - 1) + ":" : "-".repeat(n)).join(" | ") + " |", ...tab.slice(1).map(linha));
           s.push("");
