@@ -9,9 +9,9 @@ var Contab = (() => {
     }
   };
 
-  // ../p/src/nucleo.js
+  // src/nucleo.js
   var require_nucleo = __commonJS({
-    "../p/src/nucleo.js"(exports, module) {
+    "src/nucleo.js"(exports, module) {
       var RE_SEG = /^[A-Za-z0-9]{1,5}$/;
       var MAX_NIVEIS = 9;
       var semAcento = (s) => String(s == null ? "" : s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -397,7 +397,64 @@ var Contab = (() => {
           });
         }
         for (const s of r.secoes) s.cols = s.cols.map((c, i) => s.num[i] ? c.replace(/ /g, " ").padStart(n, " ") : c);
+        const porCab = /* @__PURE__ */ new Map(), cab = (s) => cabecalho(s.cols);
+        for (const s of r.secoes) porCab.set(cab(s), s.cols.map((c, i) => Math.max((porCab.get(cab(s)) || [])[i] || 0, c.length, ...s.linhas.map((l) => txt(l.cel[i]).length))));
+        for (const s of r.secoes) s.larg = porCab.get(cab(s));
         return r;
+      }
+      var cabecalho = (cols) => cols.map((c) => String(c).replace(/&nbsp;|\u00a0/g, " ").trim()).join("|");
+      function largurasDoTexto(texto) {
+        const m = /* @__PURE__ */ new Map(), nums = /* @__PURE__ */ new Map();
+        let cab = null, maior = 0;
+        const ver = (x) => x.replace(/!?\[\[(?:[^\]|\\]*\\?\|)?([^\]]*)\]\]/g, "$1").replace(/\*\*/g, "").replace(/&nbsp;|\u00a0/g, " ").trim();
+        for (const l of String(texto).split(/\r?\n/)) {
+          if (!/^\|.*\|\s*$/.test(l)) {
+            cab = null;
+            continue;
+          }
+          const c = l.trim().slice(1, -1).split(/(?<!\\)\|/).map(ver);
+          if (!cab) {
+            cab = c.join("|");
+            if (!m.has(cab)) m.set(cab, c.map(() => 0));
+          }
+          if (c.every((x) => /^:?-+:?$/.test(x))) {
+            nums.set(cab, c.map((x) => /[^:]:$/.test(x)));
+            continue;
+          }
+          const g = m.get(cab);
+          c.forEach((x, i) => {
+            if (i < g.length) g[i] = Math.max(g[i], x.length);
+          });
+        }
+        for (const [k, g] of m) (nums.get(k) || []).forEach((e, i) => {
+          if (e) maior = Math.max(maior, g[i]);
+        });
+        for (const [k, g] of m) (nums.get(k) || []).forEach((e, i) => {
+          if (e) g[i] = maior;
+        });
+        return m;
+      }
+      function fixarColunas(tabela, larg) {
+        const ths = [...tabela.querySelectorAll("thead th")], nomes = ths.map((t) => t.textContent.replace(/\u00a0/g, " ").trim());
+        const achar = larg instanceof Map ? larg.get(nomes.join("|")) : larg;
+        if (!achar || !ths.length || achar.length !== ths.length) return;
+        const livre = nomes.includes("Histórico") ? "Histórico" : "Conta";
+        if (!nomes.includes(livre)) return;
+        const d = tabela.ownerDocument, g = d.createElement("colgroup");
+        let soma = 0;
+        nomes.forEach((n, i) => {
+          const c = d.createElement("col");
+          if (n !== livre) {
+            const w = n === "Conta" || n === "Contrapartida" ? Math.min(achar[i], 30) : achar[i];
+            soma += w;
+            c.style.width = `calc(${w}ch + 2 * var(--ctb-margem, 5px) + 2px)`;
+          }
+          g.appendChild(c);
+        });
+        tabela.querySelectorAll(":scope > colgroup").forEach((x) => x.remove());
+        tabela.prepend(g);
+        tabela.classList.add("ctb-fixa");
+        tabela.style.setProperty("--ctb-minimo", `calc(${soma + 24}ch + ${nomes.length * 2} * var(--ctb-margem, 5px) + ${nomes.length * 2}px)`);
       }
       function relDiario(o) {
         const cols = ["Data", "Lançamento", "Código", "Conta", "Histórico", "Débito", "Crédito"], linhas = [];
@@ -500,14 +557,15 @@ var Contab = (() => {
           if (sec.acima && sec.acima.length) s.push(sec.acima.map((c) => `**[[${c.link}|${c.t}]]**`).join("  \n"), "");
           if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
           const num2 = sec.num, tab = tabs[k];
-          const larg = sec.cols.map((_, i) => num2[i] ? maior : Math.max(4, ...tab.map((l) => l[i].length)));
+          const iguais = tabs.filter((_, j) => cabecalho(r.secoes[j].cols) === cabecalho(sec.cols));
+          const larg = sec.cols.map((_, i) => num2[i] ? maior : Math.max(4, ...iguais.flatMap((t) => t.map((l) => l[i].length))));
           const linha = (l) => "| " + l.map((x, i) => num2[i] ? x.padStart(larg[i]) : x.padEnd(larg[i])).join(" | ") + " |";
           s.push(linha(tab[0]), "| " + larg.map((n, i) => num2[i] ? "-".repeat(n - 1) + ":" : "-".repeat(n)).join(" | ") + " |", ...tab.slice(1).map(linha));
           s.push("");
         }
         return s.join("\n");
       }
-      module.exports = { SIMBOLO, semSimbolo, linkConta, partesHistorico, textoHistorico, semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
+      module.exports = { largurasDoTexto, fixarColunas, SIMBOLO, semSimbolo, linkConta, partesHistorico, textoHistorico, semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
     }
   });
   return require_nucleo();

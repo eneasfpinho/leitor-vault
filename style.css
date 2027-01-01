@@ -190,10 +190,15 @@ body.vw-on{overflow:hidden}
 .ctb-c{padding-left:calc(var(--n)*14px)}.ctb-c.ctb-t{font-weight:700}.ctb-c a{color:var(--fg)}
 .ctb-c button,.ctb-c i{flex:0 0 28px;height:28px}.ctb-c button{border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--accent);font:inherit;line-height:1;padding:0}
 /* Relatórios contábeis em fonte monoespaçada (gerados no Leitor e gravados como nota) */
-.ctb-mono,.ctb-mono *{font-family:Consolas,"Roboto Mono","Droid Sans Mono",ui-monospace,monospace!important;letter-spacing:normal}
+@font-face{font-family:"Inconsolata Condensada";font-weight:400;font-display:swap;src:url(fontes/inconsolata-condensada-400.woff2) format("woff2")}
+@font-face{font-family:"Inconsolata Condensada";font-weight:700;font-display:swap;src:url(fontes/inconsolata-condensada-700.woff2) format("woff2")}
+.ctb-mono,.ctb-mono *{font-family:"Inconsolata Condensada",Consolas,"Roboto Mono","Droid Sans Mono",ui-monospace,monospace!important;letter-spacing:normal}
 .ctb-mono table,.ctb-mono p,.ctb-mono th,.ctb-mono td{font-size:13px}
 .ctb-mono h2:not(.sec),.ctb-mono h3{font-size:13px!important;font-weight:700;line-height:1.5;margin:16px 0 0;padding:5px 8px;border:0;background:var(--soft)}
 .ctb-mono h2:not(.sec) *,.ctb-mono h3 *{font-size:inherit;font-weight:inherit}
 .ctb-mono p:has(> strong){margin:16px 0 0;padding:5px 8px 0;line-height:1.7;font-weight:700;background:var(--soft)}
 .ctb-mono p:has(> strong) *{font-weight:inherit}
 .ctb-mono p:has(> strong)+h2:not(.sec),.ctb-mono p:has(> strong)+h3{margin-top:0;padding-top:0;line-height:1.7}
+/* colunas de mesma largura em todas as tabelas do relatório (as contas do livro razão) */
+.ctb-mono table.ctb-fixa{--ctb-margem:5px;table-layout:fixed;width:100%;min-width:var(--ctb-minimo)}
+.ctb-mono table.ctb-fixa th,.ctb-mono table.ctb-fixa td{min-width:0;max-width:none;padding-left:5px;padding-right:5px;overflow-wrap:break-word;vertical-align:top}

@@ -2175,7 +2175,7 @@ async function viewNote(id, sub) {
     if (ctbRelatorio(pathOf(id), fm)) body = body.replace(/\u00a0/g, '&nbsp;'); // largura das colunas numéricas
     const html = renderMd(body, id, 0);
     view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
-    if (ctbRelatorio(pathOf(id), fm)) view().querySelector('article.note').classList.add('ctb-mono');
+    if (ctbRelatorio(pathOf(id), fm)) { const a = view().querySelector('article.note'), m = Contab.largurasDoTexto(body); a.classList.add('ctb-mono'); a.querySelectorAll('table').forEach(t => Contab.fixarColunas(t, m)); }
     const art = view().querySelector('.note');
     // O nome do arquivo só vira título quando a própria nota não tem nenhum título de nível 1.
     if (art.querySelector('h1:not(.ntitle)')) art.querySelector('.ntitle').remove();
