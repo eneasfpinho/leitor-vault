@@ -9,9 +9,9 @@ var Contab = (() => {
     }
   };
 
-  // src/nucleo.js
+  // ../p/src/nucleo.js
   var require_nucleo = __commonJS({
-    "src/nucleo.js"(exports, module) {
+    "../p/src/nucleo.js"(exports, module) {
       var RE_SEG = /^[A-Za-z0-9]{1,5}$/;
       var MAX_NIVEIS = 9;
       var semAcento = (s) => String(s == null ? "" : s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -62,8 +62,11 @@ var Contab = (() => {
         }
         return x.length - y.length;
       }
+      var SIMBOLO = "!";
+      var semSimbolo = (t) => String(t == null ? "" : t).replace(/^[\s!@]+/, "").replace(/\s+$/, "");
+      var linkConta = (c) => `[[${c.ref}|${c.rot || c.nome}]]`;
       function erroNome(nome) {
-        if (!/^@\S/.test(nome)) return "O nome da conta deve começar com @.";
+        if (!nome) return "Informe o nome da conta.";
         if (/[\\/:*?"<>|#^[\]]/.test(nome)) return 'O nome não pode conter os caracteres \\ / : * ? " < > | # ^ [ ].';
         if (/[. ]$/.test(nome)) return "O nome não pode terminar com ponto ou espaço.";
         if (nome.length > 150) return "O nome é longo demais.";
@@ -85,14 +88,18 @@ var Contab = (() => {
               if (!m.has(k)) m.set(k, []);
               m.get(k).push(c);
             };
-            if (!c.ref) c.ref = c.nome;
+            c.nome = semSimbolo(c.nome);
+            if (!c.ref) c.ref = SIMBOLO + c.nome;
             por(this.ref, chave(c.ref));
             por(this.codigo, c.codigo);
             por(this.reduzido, chave(c.reduzido));
             junta(this.nomes, chave(c.nome));
-            junta(this.soltos, semAcento(c.nome).replace(/^@/, ""));
+            junta(this.soltos, semAcento(c.nome));
           }
-          for (const c of this.contas) c.repetida = this.nomes.get(chave(c.nome)).length > 1;
+          for (const c of this.contas) {
+            c.repetida = this.nomes.get(chave(c.nome)).length > 1;
+            c.rot = this.rotulo(c);
+          }
         }
         /* Nome para mostrar e digitar: com o reduzido só quando há outra conta de mesmo nome. */
         rotulo(c) {
@@ -102,25 +109,24 @@ var Contab = (() => {
         repetidas(ref) {
           const s = String(ref || "").trim();
           if (!s || s.startsWith("[[") || this.achar(s)) return [];
-          const l = this.nomes.get(chave(s)) || this.soltos.get(semAcento(s).replace(/^@/, "")) || [];
+          const l = this.nomes.get(chave(semSimbolo(s))) || this.soltos.get(semAcento(semSimbolo(s))) || [];
           return l.length > 1 ? l : [];
         }
-        /* Aceita link, nome (com ou sem @), código reduzido ou classificação. */
+        /* Aceita link, nome (com ou sem o símbolo), código reduzido ou classificação. */
         achar(ref) {
           const s = String(ref || "").trim();
+          const porNome = (x) => {
+            const t = semSimbolo(x), l = this.nomes.get(chave(t)) || this.soltos.get(semAcento(t)) || [];
+            if (l.length) return l.length === 1 ? l[0] : null;
+            const r = t.match(/^(.*\S)\s*\(([^()\s]+)\)$/);
+            return r ? (this.soltos.get(semAcento(r[1])) || []).find((c) => chave(c.reduzido) === chave(r[2])) || null : null;
+          };
           const m = s.match(/^\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/);
           if (m) {
-            const k = chave(m[1].split("/").pop().replace(/\.md$/i, "")), l = this.nomes.get(k) || [];
-            return this.ref.get(k) || (l.length === 1 ? l[0] : null);
+            const k = m[1].split("/").pop().replace(/\.md$/i, "");
+            return this.ref.get(chave(k)) || porNome(k);
           }
-          const porNome = (t) => {
-            const k = semAcento(t).replace(/^@/, ""), l = this.nomes.get(chave(t)) || this.soltos.get(k) || [];
-            if (l.length) return l.length === 1 ? l[0] : null;
-            const x = String(t).match(/^(.*\S)\s*\(([^()\s]+)\)$/);
-            return x ? (this.soltos.get(semAcento(x[1]).replace(/^@/, "")) || []).find((c) => chave(c.reduzido) === chave(x[2])) || null : null;
-          };
-          if (s.startsWith("@")) return porNome(s);
-          return this.reduzido.get(chave(s)) || this.codigo.get(s) || porNome(s);
+          return /^[!@]/.test(s) ? porNome(s) : this.reduzido.get(chave(s)) || this.codigo.get(s) || porNome(s);
         }
         filhos(cod) {
           return this.contas.filter((c) => paiDe(c.codigo) === cod);
@@ -172,7 +178,7 @@ var Contab = (() => {
       };
       var RE_LANC = /^[-*+]\s+(?:\*\*)?Lançamento(?:\*\*)?\s*:\s*(.*?)(?:\s+\^([A-Za-z0-9-]+))?\s*$/i;
       var RE_ID_SO = /^\^([A-Za-z0-9-]+)$/;
-      var RE_PARTIDA = /^(D|C|Débito|Crédito|Conta devedora|Conta credora)(?:\s*:\s*|\s+(?=\[\[|@|\d))(.*)$/i;
+      var RE_PARTIDA = /^(D|C|Débito|Crédito|Conta devedora|Conta credora)(?:\s*:\s*|\s+(?=\[\[|[@!]|\d))(.*)$/i;
       var RE_CAMPO = /^(Data informada|Filial|Histórico padrão|Documento|Fornecedor)\s*:\s*(.*)$/i;
       var RE_PLANILHA = /!?\[\[([^\]|#]+\.(?:xlsx|xlsm|csv))(?:[|#][^\]]*)?\]\]|\[[^\]]*\]\(<?([^)>]+\.(?:xlsx|xlsm|csv))>?\)/i;
       var CAMPOS = { "data informada": "dataTxt", filial: "filial", "histórico padrão": "padrao", documento: "documento", fornecedor: "fornecedor" };
@@ -245,7 +251,7 @@ var Contab = (() => {
             i = fim - 1;
           }
         }
-        return { linhas, secoes, lancs, orfas, planilhas };
+        return { linhas, secoes, lancs, orfas, planilhas: planilhas.filter((p) => !lancs.some((l) => p.linha >= l.ini && p.linha < l.fim)) };
       }
       var SEM_NUMERO = "?";
       var numeroDe = (id, dia) => {
@@ -258,9 +264,34 @@ var Contab = (() => {
         let n = Math.max(0, ...lerDiario(texto, titulo).lancs.map((l) => numeroDe(l.id, dia)));
         return blocos.map((b) => b === null ? b : b.replace(/^(.*) \^\?$/m, (t, a) => `${a} ^${idDoDia(dia, ++n)}`));
       }
-      var limpar = (s) => String(s || "").replace(/\s+/g, " ").trim();
+      var limpar = (s) => String(s || "").split(/(\[\[[^\]\n]*\]\]|\]\([^)\n]*\))/).map((x, i) => i % 2 ? x : x.replace(/\s+/g, " ")).join("").trim();
+      function partesHistorico(txt) {
+        const r = [], re = /!?\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]|!?\[([^\[\]\n]*)\]\(<?([^()<>\n]+)>?\)/g, s = String(txt || "");
+        let m, i = 0;
+        while (m = re.exec(s)) {
+          if (m.index > i) r.push(s.slice(i, m.index));
+          if (m[1]) {
+            const n = m[1].split("/").pop().replace(/\.md(?=#|$)/i, "").replace(/#\^?/g, " > ").trim(), h = n.match(/^[0-9a-f]{32}\.(\w+)$/i);
+            r.push({ t: (m[2] || "").trim() || (h ? `anexo ${h[1].toLowerCase()}` : n), link: m[1].trim() });
+          } else {
+            const ext = /^[a-z][a-z0-9+.-]*:/i.test(m[4]);
+            let a = m[4];
+            if (!ext) {
+              try {
+                a = decodeURIComponent(a);
+              } catch (e) {
+              }
+            }
+            r.push(ext ? { t: m[3] || a, url: a } : { t: m[3] || a.split("/").pop(), link: a });
+          }
+          i = re.lastIndex;
+        }
+        if (i < s.length) r.push(s.slice(i));
+        return r;
+      }
+      var textoHistorico = (t) => partesHistorico(t).map((p) => typeof p === "string" ? p : p.t).join("");
       function escreverLancamento(l) {
-        const conta = (c) => typeof c === "string" ? c : `[[${c.ref}]]`;
+        const conta = (c) => typeof c === "string" ? c : linkConta(c);
         const s = [`- Lançamento: ${limpar(l.historico)} ^${l.id || SEM_NUMERO}`, `	- Data informada: [[${l.data}]]`];
         if (l.filial) s.push(`	- Filial: ${limpar(l.filial)}`);
         if (l.padrao) s.push(`	- Histórico padrão: ${limpar(l.padrao)}`);
@@ -344,7 +375,7 @@ var Contab = (() => {
         const v = { documento: dados.documento, fornecedor: dados.fornecedor, "conta devedora": dados.devedora, "conta credora": dados.credora };
         return limpar(String(modelo || "").replace(/\{([^}]+)\}/g, (t, k) => semAcento(k) in v ? v[semAcento(k)] || "" : t));
       }
-      var nomesContas = (ps, dc) => [...new Set(ps.filter((p) => p.dc === dc && p.conta).map((p) => p.conta.nome.replace(/^@/, "")))].join(", ");
+      var nomesContas = (ps, dc) => [...new Set(ps.filter((p) => p.dc === dc && p.conta).map((p) => p.conta.nome))].join(", ");
       function ordenar(lancs, criterio) {
         const d = (l) => criterio === "lancamento" ? l.diaNota : l.data;
         return lancs.map((l) => ({ ...l, dataRel: d(l) })).sort((a, b) => a.dataRel < b.dataRel ? -1 : a.dataRel > b.dataRel ? 1 : a.diaNota < b.diaNota ? -1 : a.diaNota > b.diaNota ? 1 : a.ordem - b.ordem);
@@ -352,6 +383,10 @@ var Contab = (() => {
       var cLanc = (l, t) => ({ t, link: l.diaNota + (l.id ? "#^" + l.id : "") });
       var cConta = (c, t) => ({ t: t || c.nome, link: c.ref });
       var num = (t) => ({ t, num: true });
+      var cHist = (l) => {
+        const p = partesHistorico(l.historico);
+        return p.some((x) => typeof x !== "string") ? { t: textoHistorico(l.historico), partes: p, md: l.historico, origem: l.diaNota } : l.historico;
+      };
       function igualarColunas(r) {
         const txt = (c) => typeof c === "string" ? c : c.t;
         let n = 0;
@@ -373,7 +408,7 @@ var Contab = (() => {
           [...l.partidas.filter((p) => p.dc === "D"), ...l.partidas.filter((p) => p.dc === "C")].forEach((p, i) => {
             if (p.dc === "D") td += p.valor;
             else tc += p.valor;
-            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : { t: l.id, fixo: true }, p.conta.codigo, cConta(p.conta), l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
+            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : { t: l.id, fixo: true }, p.conta.codigo, cConta(p.conta), cHist(l), num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
           });
         }
         if (n) linhas.push({ total: true, cel: ["Total", "", "", "", "", num(fmtValor(td)), num(fmtValor(tc))] });
@@ -411,7 +446,7 @@ var Contab = (() => {
               cr += p.valor;
             }
             const cp = [...new Set(l.partidas.filter((x) => x.dc !== p.dc).map((x) => x.conta))];
-            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), { t: l.id, fixo: true }, cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
+            linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), { t: l.id, fixo: true }, cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", cHist(l), num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
           }
           linhas.push({ total: true, cel: ["Total", "", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
           const acima = [];
@@ -455,6 +490,7 @@ var Contab = (() => {
         const cel = (c, neg) => {
           if (typeof c === "string") c = { t: c };
           let x = c.link ? c.link === c.t ? `[[${c.t}]]` : `[[${c.link}\\|${esc(c.t)}]]` : esc(c.t);
+          if (c.md) x = esc(c.md.replace(/!(?=\[)/g, ""));
           if (neg && x) x = `**${x}**`;
           return x;
         };
@@ -471,7 +507,7 @@ var Contab = (() => {
         }
         return s.join("\n");
       }
-      module.exports = { semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
+      module.exports = { SIMBOLO, semSimbolo, linkConta, partesHistorico, textoHistorico, semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
     }
   });
   return require_nucleo();

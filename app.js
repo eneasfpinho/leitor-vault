@@ -2153,7 +2153,7 @@ function viewFolder(fid) {
   const up = fid !== IX.vaultId && it ? `<li><a href="#/pasta/${encodeURIComponent(it.p)}">⬑ Pasta acima</a></li>` : '';
   view().innerHTML = `<div class="notepath">${esc(fid === IX.vaultId ? '/' : pathOf(fid))}</div>${offBarHTML('folder', fid)}<ul class="list">${up}
     ${folders.map(([id, v]) => `<li><a href="#/pasta/${encodeURIComponent(id)}">📁 ${esc(v.n)}</a></li>`).join('')}
-    ${files.map(([id, v]) => isBase(v.n) ? `<li><a href="#/b/${encodeURIComponent(id)}">🗃 ${esc(v.n.slice(0, -5))}</a></li>` : isMd(v.n) ? `<li><a href="${noteHref(id)}">📝 ${esc(v.n.slice(0, -3))}</a></li>` : `<li><a href="#" data-att="${esc(id)}">📎 ${esc(v.n)}</a></li>`).join('')}
+    ${files.map(([id, v]) => isBase(v.n) ? `<li><a href="#/b/${encodeURIComponent(id)}">🗃 ${esc(v.n.slice(0, -5))}</a></li>` : isMd(v.n) ? `<li><a href="${noteHref(id)}">📝 ${esc(ctbNome(pathOf(id), v.n.slice(0, -3)))}</a></li>` : `<li><a href="#" data-att="${esc(id)}">📎 ${esc(v.n)}</a></li>`).join('')}
   </ul>${!folders.length && !files.length ? '<p class="muted">Pasta vazia.</p>' : ''}`;
 }
 
@@ -2163,7 +2163,7 @@ async function viewNote(id, sub) {
   if (!it) { showError(new Error('Esta nota não está no índice. Ela pode ter sido renomeada ou apagada.')); return; }
   if (currentNote === id && view().querySelector('.note')) { scrollToSub(sub); return; }
   currentNote = id;
-  const title = it.n.replace(/\.md$/i, '');
+  const title = ctbNome(pathOf(id), it.n.replace(/\.md$/i, ''));
   lastNoteName = title;
   setTitle(title);
   view().innerHTML = `<p class="muted">Carregando…</p>`;

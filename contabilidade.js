@@ -7,6 +7,8 @@ const CTB = { d: null, t: 0, sig: '', aba: 'relatorios', r: null, fechadas: new 
 const ctbCfg = () => LS.get('ctbCfg', { pasta: '900 Não publicável/Contabilidade', secao: 'Contabilidade pessoal', ocultar: true });
 const ctbDentro = path => norm(path).startsWith(norm(ctbCfg().pasta) + '/');
 /* Notas da contabilidade ficam fora da busca, das alteradas e das bases, como no Obsidian. */
+/* O "!" do início do nome da nota de conta é só marcação: não aparece. */
+const ctbNome = (path, nome) => ctbDentro(path) ? nome.replace(/^!/, '') : nome;
 const ctbFora = path => ctbCfg().ocultar !== false && ctbDentro(path);
 
 /* Relatório gravado como nota pelo plugin: mostrado em fonte monoespaçada. */
@@ -43,6 +45,18 @@ function ctbLink(alvo, texto) {
   const [nome, sub] = String(alvo).split('#'), conta = CTB.d.plano.ref.get(Contab.chave(nome));
   const id = (conta && IX.byPath.get(norm(conta.caminho))) || resolve(nome);
   return id ? `<a href="${noteHref(id, sub)}">${esc(texto)}</a>` : esc(texto);
+}
+
+/* Histórico com links para notas, anexos e páginas. */
+function ctbHistorico(partes, origem) {
+  const de = resolve(origem);
+  return partes.map(p => {
+    if (typeof p === 'string') return esc(p);
+    if (p.url) return isExternal(p.url) ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.t)}</a>` : esc(p.t);
+    const L = parseLink(p.link), id = resolve(L.file, de);
+    if (!id) return `<a class="wl missing" title="Arquivo não encontrado no vault">${esc(p.t)}</a>`;
+    return isMd((IX.items.get(id) || {}).n) ? `<a href="${noteHref(id, L.sub)}">${esc(p.t)}</a>` : `<a class="att" href="#" data-att="${esc(id)}">📎 ${esc(p.t)}</a>`;
+  }).join('');
 }
 
 async function viewContabilidade() {
@@ -113,7 +127,7 @@ function ctbGerar(el, d) {
   const contas = r.contas.map(n => d.plano.ref.get(Contab.chave(n))), filial = d.filiais.find(f => f[2] === r.filial);
   const lancs = Contab.ordenar(filial ? d.lancs.filter(l => l.filial === r.filial) : d.lancs, d.cfg.dataRelatorio);
   const rel = { diario: Contab.relDiario, razao: Contab.relRazao, balancete: Contab.relBalancete }[r.tipo]({ plano: d.plano, lancs, ini: r.ini, fim: r.fim, contas, nivel: r.nivel, ocultarZeradas: r.ocultarZeradas });
-  const cel = c => { if (typeof c === 'string') c = { t: c }; return `<td${c.num ? ' class="ctb-num"' : c.fixo ? ' style="white-space:nowrap"' : ''}>${c.link ? ctbLink(c.link, c.t) : esc(c.t)}</td>`; };
+  const cel = c => { if (typeof c === 'string') c = { t: c }; return `<td${c.num ? ' class="ctb-num"' : c.fixo ? ' style="white-space:nowrap"' : ''}>${c.link ? ctbLink(c.link, c.t) : c.partes ? ctbHistorico(c.partes, c.origem) : esc(c.t)}</td>`; };
   el.innerHTML = `<h2 class="sec">${esc(rel.titulo)}</h2><p>Período de ${Contab.fmtData(r.ini)} a ${Contab.fmtData(r.fim)}.${filial ? ` Filial ${esc(filial[0] + ' ' + filial[1])}.` : ''}${r.tipo === 'razao' && contas.length ? ` Contas: ${esc(contas.map(c => d.plano.rotulo(c)).join(', '))}.` : ''}</p>
     ${d.pendencias.length ? `<div class="err">Há ${d.pendencias.length} pendência(s). Lançamentos com erro não estão neste relatório.</div>` : ''}
     ${rel.vazio ? '<p class="muted">Não há movimento para mostrar.</p>' : rel.secoes.map(s => `${s.acima && s.acima.length ? `<p>${s.acima.map(c => `<strong>${ctbLink(c.link, c.t)}</strong>`).join('<br>')}</p>` : ''}${s.titulo ? `<h3>${ctbLink(s.titulo.link, s.titulo.t)}</h3>` : ''}<div class="btable ctb-rel"><table><thead><tr>${s.cols.map((c, i) => `<th${s.num[i] ? ' class="ctb-num"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${s.linhas.map(l => `<tr class="${l.total ? 'ctb-total' : l.grupo || l.sub ? 'ctb-t' : ''}">${l.cel.map(cel).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}`;
