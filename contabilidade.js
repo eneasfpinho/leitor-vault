@@ -65,7 +65,7 @@ async function viewContabilidade() {
   let d;
   try { d = await ctbCarregar(); } catch (e) { if (!(e instanceof Redirecting)) { status(''); showError(e); } return; }
   if (!/^#\/contabilidade/.test(location.hash)) return;
-  if (!CTB.r) { const h = ctbHoje(); CTB.r = { tipo: 'balancete', ini: h.slice(0, 6) + '01', fim: h, contas: [], filial: '', nivel: 0, ocultarZeradas: true }; }
+  if (!CTB.r) { const h = ctbHoje(); CTB.r = { tipo: 'balancete', ini: h.slice(0, 6) + '01', fim: h, contas: [], filial: '', nivel: 0, ocultarZeradas: true, contraReduzido: null }; }
   const abas = [['relatorios', 'Relatórios'], ['plano', 'Plano de contas'], ['pendencias', 'Pendências' + (d.pendencias.length ? ` (${d.pendencias.length})` : '')]];
   view().innerHTML = `<div class="ctb"><div class="ctb-abas">${abas.map(([k, t]) => `<button class="btn ${CTB.aba === k ? '' : 'sec'}" data-aba="${k}">${esc(t)}</button>`).join('')}</div><div id="ctbcorpo"></div>
     <p class="muted">Somente leitura. ${d.plano.contas.length} contas e ${d.lancs.length} lançamentos, gravados pelo computador em ${new Date(CTB.t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}.</p></div>`;
@@ -107,11 +107,12 @@ function ctbRelatorios(el, d) {
       ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.ref, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
       </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(d.plano.rotulo(d.plano.ref.get(Contab.chave(n))))} ×</button>`).join(' ')}</p>` : ''}
       ${r.tipo !== 'diario' ? `<p><label><input type="checkbox" id="cr-zero" ${r.ocultarZeradas ? 'checked' : ''}> Ocultar contas sem saldo e sem movimento</label></p>` : ''}
+      ${r.tipo === 'razao' ? `<p><label><input type="checkbox" id="cr-red" ${r.contraReduzido ?? d.cfg.contraReduzido ? 'checked' : ''}> Contrapartida só com o código reduzido</label></p>` : ''}
       <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida" class="ctb-mono"></div>`;
     const liga = (id, fn) => { const x = el.querySelector(id); if (x) x.onchange = () => fn(x); };
     liga('#cr-tipo', x => { r.tipo = x.value; pinta(); });
     liga('#cr-ini', x => { r.ini = Contab.lerData(x.value); }); liga('#cr-fim', x => { r.fim = Contab.lerData(x.value); });
-    liga('#cr-filial', x => { r.filial = x.value; }); liga('#cr-nivel', x => { r.nivel = +x.value; }); liga('#cr-zero', x => { r.ocultarZeradas = x.checked; });
+    liga('#cr-filial', x => { r.filial = x.value; }); liga('#cr-nivel', x => { r.nivel = +x.value; }); liga('#cr-zero', x => { r.ocultarZeradas = x.checked; }); liga('#cr-red', x => { r.contraReduzido = x.checked; });
     liga('#cr-conta', x => { if (x.value && !r.contas.includes(x.value)) r.contas.push(x.value); pinta(); });
     el.querySelectorAll('[data-x]').forEach(b => { b.onclick = () => { r.contas = r.contas.filter(n => n !== b.dataset.x); pinta(); }; });
     $('#cr-gerar').onclick = () => { r.gerado = true; ctbGerar($('#cr-saida'), d); };
@@ -126,7 +127,7 @@ function ctbGerar(el, d) {
   if (r.ini > r.fim) { el.innerHTML = '<div class="err">A data inicial é posterior à final.</div>'; return; }
   const contas = r.contas.map(n => d.plano.ref.get(Contab.chave(n))), filial = d.filiais.find(f => f[2] === r.filial);
   const lancs = Contab.ordenar(filial ? d.lancs.filter(l => l.filial === r.filial) : d.lancs, d.cfg.dataRelatorio);
-  const rel = { diario: Contab.relDiario, razao: Contab.relRazao, balancete: Contab.relBalancete }[r.tipo]({ plano: d.plano, lancs, ini: r.ini, fim: r.fim, contas, nivel: r.nivel, ocultarZeradas: r.ocultarZeradas });
+  const rel = { diario: Contab.relDiario, razao: Contab.relRazao, balancete: Contab.relBalancete }[r.tipo]({ plano: d.plano, lancs, ini: r.ini, fim: r.fim, contas, nivel: r.nivel, ocultarZeradas: r.ocultarZeradas, contraReduzido: r.contraReduzido ?? d.cfg.contraReduzido });
   const cel = c => { if (typeof c === 'string') c = { t: c }; return `<td${c.num ? ' class="ctb-num"' : c.fixo ? ' style="white-space:nowrap"' : ''}>${c.link ? ctbLink(c.link, c.t) : c.partes ? ctbHistorico(c.partes, c.origem) : esc(c.t)}</td>`; };
   el.innerHTML = `<h2 class="sec">${esc(rel.titulo)}</h2><p>Período de ${Contab.fmtData(r.ini)} a ${Contab.fmtData(r.fim)}.${filial ? ` Filial ${esc(filial[0] + ' ' + filial[1])}.` : ''}${r.tipo === 'razao' && contas.length ? ` Contas: ${esc(contas.map(c => d.plano.rotulo(c)).join(', '))}.` : ''}</p>
     ${d.pendencias.length ? `<div class="err">Há ${d.pendencias.length} pendência(s). Lançamentos com erro não estão neste relatório.</div>` : ''}
