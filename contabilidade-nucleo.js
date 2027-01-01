@@ -384,6 +384,7 @@ var Contab = (() => {
         if (!escolhidas || !escolhidas.length) return an;
         return an.filter((c) => escolhidas.some((e) => c.codigo === e.codigo || c.codigo.startsWith(e.codigo + ".")));
       }
+      var tituloConta = (c) => ({ t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.ref });
       function relRazao(o) {
         const cols = ["Data", "Lançamento", "Contrapartida", "Histórico", "Débito", "Crédito", "Saldo"], secoes = [];
         const alvo = contasEscolhidas(o.plano, o.contas), mov = new Map(alvo.map((c) => [c, { ant: 0, itens: [] }]));
@@ -413,7 +414,12 @@ var Contab = (() => {
             linhas.push({ cel: [cLanc(l, fmtData(l.dataRel)), { t: l.id, fixo: true }, cp.length === 1 ? cConta(cp[0], o.plano.rotulo(cp[0])) : "Diversos", l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : ""), num(fmtSaldo(s))] });
           }
           linhas.push({ total: true, cel: ["Total", "", "", "", num(fmtValor(d)), num(fmtValor(cr)), num(fmtSaldo(s))] });
-          secoes.push({ titulo: { t: `${c.codigo} ${c.nome} (${c.reduzido})`, link: c.ref }, cols, linhas });
+          const acima = [];
+          for (let k = paiDe(c.codigo); k; k = paiDe(k)) {
+            const t = o.plano.codigo.get(k);
+            if (t) acima.unshift(tituloConta(t));
+          }
+          secoes.push({ acima, titulo: tituloConta(c), cols, linhas });
         }
         return igualarColunas({ titulo: "Livro razão", secoes, vazio: !secoes.length });
       }
@@ -455,6 +461,7 @@ var Contab = (() => {
         const s = [], tabs = r.secoes.map((sec) => [sec.cols.slice(), ...sec.linhas.map((l) => l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)))]);
         const maior = Math.max(0, ...r.secoes.flatMap((sec, k) => tabs[k].flatMap((l) => l.filter((_, i) => sec.num[i]).map((x) => x.length))));
         for (const [k, sec] of r.secoes.entries()) {
+          if (sec.acima && sec.acima.length) s.push(sec.acima.map((c) => `**[[${c.link}|${c.t}]]**`).join("  \n"), "");
           if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
           const num2 = sec.num, tab = tabs[k];
           const larg = sec.cols.map((_, i) => num2[i] ? maior : Math.max(4, ...tab.map((l) => l[i].length)));

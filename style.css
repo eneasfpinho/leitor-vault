@@ -194,3 +194,6 @@ body.vw-on{overflow:hidden}
 .ctb-mono table,.ctb-mono p,.ctb-mono th,.ctb-mono td{font-size:13px}
 .ctb-mono h2:not(.sec),.ctb-mono h3{font-size:13px!important;font-weight:700;line-height:1.5;margin:16px 0 0;padding:5px 8px;border:0;background:var(--soft)}
 .ctb-mono h2:not(.sec) *,.ctb-mono h3 *{font-size:inherit;font-weight:inherit}
+.ctb-mono p:has(> strong){margin:16px 0 0;padding:5px 8px 0;line-height:1.7;font-weight:700;background:var(--soft)}
+.ctb-mono p:has(> strong) *{font-weight:inherit}
+.ctb-mono p:has(> strong)+h2:not(.sec),.ctb-mono p:has(> strong)+h3{margin-top:0;padding-top:0;line-height:1.7}
