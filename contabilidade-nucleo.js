@@ -373,7 +373,7 @@ var Contab = (() => {
           [...l.partidas.filter((p) => p.dc === "D"), ...l.partidas.filter((p) => p.dc === "C")].forEach((p, i) => {
             if (p.dc === "D") td += p.valor;
             else tc += p.valor;
-            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : { t: l.id, fixo: true }, p.conta.codigo, cConta(p.conta), i ? "" : l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
+            linhas.push({ inicio: i === 0, cel: [i ? "" : cLanc(l, fmtData(l.dataRel)), i ? "" : { t: l.id, fixo: true }, p.conta.codigo, cConta(p.conta), l.historico, num(p.dc === "D" ? fmtValor(p.valor) : ""), num(p.dc === "C" ? fmtValor(p.valor) : "")] });
           });
         }
         if (n) linhas.push({ total: true, cel: ["Total", "", "", "", "", num(fmtValor(td)), num(fmtValor(tc))] });
