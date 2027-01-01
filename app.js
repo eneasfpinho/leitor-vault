@@ -2171,9 +2171,11 @@ async function viewNote(id, sub) {
     const raw = await readNote(id);
     if (currentNote !== id) return;
     blNoteRead(id, raw);
-    const { fm, body } = splitFM(raw);
+    let { fm, body } = splitFM(raw);
+    if (ctbRelatorio(pathOf(id), fm)) body = body.replace(/\u00a0/g, '&nbsp;'); // recuo das contas no balancete
     const html = renderMd(body, id, 0);
     view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
+    if (ctbRelatorio(pathOf(id), fm)) view().querySelector('article.note').classList.add('ctb-mono');
     const art = view().querySelector('.note');
     // O nome do arquivo só vira título quando a própria nota não tem nenhum título de nível 1.
     if (art.querySelector('h1:not(.ntitle)')) art.querySelector('.ntitle').remove();

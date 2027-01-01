@@ -189,3 +189,6 @@ body.vw-on{overflow:hidden}
 .ctb-c{display:flex;align-items:center;gap:6px;min-height:36px;white-space:nowrap}
 .ctb-c{padding-left:calc(var(--n)*14px)}.ctb-c.ctb-t{font-weight:700}.ctb-c a{color:var(--fg)}
 .ctb-c button,.ctb-c i{flex:0 0 28px;height:28px}.ctb-c button{border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--accent);font:inherit;line-height:1;padding:0}
+/* Relatórios contábeis em fonte monoespaçada (gerados no Leitor e gravados como nota) */
+.ctb-mono,.ctb-mono *{font-family:Consolas,"Roboto Mono","Droid Sans Mono",ui-monospace,monospace!important;letter-spacing:normal}
+.ctb-mono table{font-size:13px}

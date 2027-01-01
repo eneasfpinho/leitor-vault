@@ -438,15 +438,16 @@ var Contab = (() => {
           if (typeof c === "string") c = { t: c };
           let x = c.link ? c.link === c.t ? `[[${c.t}]]` : `[[${c.link}\\|${esc(c.t)}]]` : esc(c.t);
           if (neg && x) x = `**${x}**`;
-          return "&nbsp;".repeat((c.recuo || 0) * 3) + x;
+          return " ".repeat((c.recuo || 0) * 3) + x;
         };
         const s = [];
         for (const sec of r.secoes) {
           if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
-          s.push("| " + sec.cols.join(" | ") + " |");
-          const ult = sec.linhas[0] ? sec.linhas[0].cel : [];
-          s.push("| " + sec.cols.map((_, i) => ult[i] && ult[i].num ? "---:" : "---").join(" | ") + " |");
-          for (const l of sec.linhas) s.push("| " + l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)).join(" | ") + " |");
+          const ult = sec.linhas[0] ? sec.linhas[0].cel : [], num2 = sec.cols.map((_, i) => !!(ult[i] && ult[i].num));
+          const tab = [sec.cols.slice(), ...sec.linhas.map((l) => l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)))];
+          const larg = sec.cols.map((_, i) => Math.max(4, ...tab.map((l) => l[i].length)));
+          const linha = (l) => "| " + l.map((x, i) => num2[i] ? x.padStart(larg[i]) : x.padEnd(larg[i])).join(" | ") + " |";
+          s.push(linha(tab[0]), "| " + larg.map((n, i) => num2[i] ? "-".repeat(n - 1) + ":" : "-".repeat(n)).join(" | ") + " |", ...tab.slice(1).map(linha));
           s.push("");
         }
         return s.join("\n");

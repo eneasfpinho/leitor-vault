@@ -9,6 +9,9 @@ const ctbDentro = path => norm(path).startsWith(norm(ctbCfg().pasta) + '/');
 /* Notas da contabilidade ficam fora da busca, das alteradas e das bases, como no Obsidian. */
 const ctbFora = path => ctbCfg().ocultar !== false && ctbDentro(path);
 
+/* Relatório gravado como nota pelo plugin: mostrado em fonte monoespaçada. */
+const ctbRelatorio = (path, fm) => norm(path).startsWith(norm(ctbCfg().pasta + '/Relatórios/')) || /\bctb-relatorio\b/.test(typeof fm === 'string' ? fm : JSON.stringify((fm && fm.cssclasses) || ''));
+
 /* Impede qualquer alteração da contabilidade pelo Leitor: notas da pasta e lançamentos dos diários. */
 function ctbProteger(id, novo, antigo) {
   const path = pathOf(id);
@@ -90,7 +93,7 @@ function ctbRelatorios(el, d) {
       ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.ref, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
       </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(d.plano.rotulo(d.plano.ref.get(Contab.chave(n))))} ×</button>`).join(' ')}</p>` : ''}
       ${r.tipo !== 'diario' ? `<p><label><input type="checkbox" id="cr-zero" ${r.ocultarZeradas ? 'checked' : ''}> Ocultar contas sem saldo e sem movimento</label></p>` : ''}
-      <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida"></div>`;
+      <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida" class="ctb-mono"></div>`;
     const liga = (id, fn) => { const x = el.querySelector(id); if (x) x.onchange = () => fn(x); };
     liga('#cr-tipo', x => { r.tipo = x.value; pinta(); });
     liga('#cr-ini', x => { r.ini = Contab.lerData(x.value); }); liga('#cr-fim', x => { r.fim = Contab.lerData(x.value); });
