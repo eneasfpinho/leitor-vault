@@ -9,6 +9,7 @@ const ctbDentro = path => norm(path).startsWith(norm(ctbCfg().pasta) + '/');
 /* Notas da contabilidade ficam fora da busca, das alteradas e das bases, como no Obsidian. */
 /* O "!" do início do nome da nota de conta é só marcação: não aparece. */
 const ctbNome = (path, nome) => ctbDentro(path) ? nome.replace(/^!/, '') : nome;
+const ctbConta = path => norm(path).startsWith(norm(ctbCfg().pasta + '/Contas/'));
 const ctbFora = path => ctbCfg().ocultar !== false && ctbDentro(path);
 
 /* Relatório gravado como nota pelo plugin: mostrado em fonte monoespaçada. */
@@ -121,8 +122,18 @@ function ctbRelatorios(el, d) {
   pinta();
 }
 
-function ctbGerar(el, d) {
-  const r = CTB.r;
+/* Nota de conta: mostra o razão da conta (ou do grupo) antes do cadastro. Quem vem de um relatório mantém o período dele. */
+async function ctbRazaoDaNota(el, id, per) {
+  let d; try { d = await ctbCarregar(); } catch (e) { if (e instanceof Redirecting) return; el.innerHTML = `<div class="err">${esc(e.message || e)}</div>`; return; }
+  const c = d.plano.contas.find(x => norm(x.caminho) === norm(pathOf(id))); if (!c || !el.isConnected) return;
+  const r = { tipo: 'razao', contas: [c.ref], filial: '', ocultarZeradas: true, contraReduzido: CTB.r ? CTB.r.contraReduzido : null, ...(per || Contab.periodoDaConta({ plano: d.plano, lancs: Contab.ordenar(d.lancs, d.cfg.dataRelatorio), conta: c, hoje: ctbHoje() })) };
+  el.innerHTML = `<div class="ctb"><div class="ctb-form"><label>De<input type="date" id="cz-ini" value="${Contab.isoData(r.ini)}"></label><label>Até<input type="date" id="cz-fim" value="${Contab.isoData(r.fim)}"></label></div><div id="cz-saida" class="ctb-mono"></div></div>`;
+  const s = el.querySelector('#cz-saida'), gera = () => ctbGerar(s, d, r);
+  for (const k of ['ini', 'fim']) el.querySelector('#cz-' + k).onchange = ev => { r[k] = Contab.lerData(ev.target.value); gera(); };
+  gera();
+}
+
+function ctbGerar(el, d, r = CTB.r) {
   if (!r.ini || !r.fim) { el.innerHTML = '<div class="err">Informe as duas datas.</div>'; return; }
   if (r.ini > r.fim) { el.innerHTML = '<div class="err">A data inicial é posterior à final.</div>'; return; }
   const contas = r.contas.map(n => d.plano.ref.get(Contab.chave(n))), filial = d.filiais.find(f => f[2] === r.filial);
@@ -132,5 +143,6 @@ function ctbGerar(el, d) {
   el.innerHTML = `<h2 class="sec">${esc(rel.titulo)}</h2><p>Período de ${Contab.fmtData(r.ini)} a ${Contab.fmtData(r.fim)}.${filial ? ` Filial ${esc(filial[0] + ' ' + filial[1])}.` : ''}${r.tipo === 'razao' && contas.length ? ` Contas: ${esc(contas.map(c => d.plano.rotulo(c)).join(', '))}.` : ''}</p>
     ${d.pendencias.length ? `<div class="err">Há ${d.pendencias.length} pendência(s). Lançamentos com erro não estão neste relatório.</div>` : ''}
     ${rel.vazio ? '<p class="muted">Não há movimento para mostrar.</p>' : rel.secoes.map(s => `${s.acima && s.acima.length ? `<p>${s.acima.map(c => `<strong>${ctbLink(c.link, c.t)}</strong>`).join('<br>')}</p>` : ''}${s.titulo ? `<h3>${ctbLink(s.titulo.link, s.titulo.t)}</h3>` : ''}<div class="btable ctb-rel"><table><thead><tr>${s.cols.map((c, i) => `<th${s.num[i] ? ' class="ctb-num"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${s.linhas.map(l => `<tr class="${l.total ? 'ctb-total' : l.grupo || l.sub ? 'ctb-t' : ''}">${l.cel.map(cel).join('')}</tr>`).join('')}</tbody></table></div>`).join('')}`;
+  el.querySelectorAll('a[href^="#/n/"]').forEach(a => { a.onclick = () => { CTB.per = { ini: r.ini, fim: r.fim, filial: r.filial }; }; });
   el.querySelectorAll('.ctb-rel table').forEach((t, i) => Contab.fixarColunas(t, rel.secoes[i].larg));
 }

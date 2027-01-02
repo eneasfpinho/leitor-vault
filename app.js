@@ -2159,6 +2159,7 @@ function viewFolder(fid) {
 
 let currentNote = null, lastNoteName = null;
 async function viewNote(id, sub) {
+  const per = CTB.per; CTB.per = null;
   const it = IX.items.get(id);
   if (!it) { showError(new Error('Esta nota não está no índice. Ela pode ter sido renomeada ou apagada.')); return; }
   if (currentNote === id && view().querySelector('.note')) { scrollToSub(sub); return; }
@@ -2174,12 +2175,13 @@ async function viewNote(id, sub) {
     let { fm, body } = splitFM(raw);
     if (ctbRelatorio(pathOf(id), fm)) body = body.replace(/\u00a0/g, '&nbsp;'); // largura das colunas numéricas
     const html = renderMd(body, id, 0);
-    view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
+    view().innerHTML = `<div class="notepath">${esc(dirOf(pathOf(id)) || '/')}</div>${offBarHTML('note', id)}${ctbDentro(pathOf(id)) ? '' : editBarHTML(id)}${ctbConta(pathOf(id)) ? '<section id="ctbrazao"></section>' : ''}<article class="note"><h1 class="ntitle">${esc(title)}</h1>${fm ? fmHTML(fm, id) : ''}${html}</article>${ctbDentro(pathOf(id)) ? '' : appendHTML()}<section id="backlinks">${blHTML(id)}</section>`;
     if (ctbRelatorio(pathOf(id), fm)) { const a = view().querySelector('article.note'), m = Contab.largurasDoTexto(body); a.classList.add('ctb-mono'); a.querySelectorAll('table').forEach(t => Contab.fixarColunas(t, m)); }
     const art = view().querySelector('.note');
     // O nome do arquivo só vira título quando a própria nota não tem nenhum título de nível 1.
     if (art.querySelector('h1:not(.ntitle)')) art.querySelector('.ntitle').remove();
     postProcess(art);
+    if (ctbConta(pathOf(id))) ctbRazaoDaNota($('#ctbrazao'), id, per);
     wireTasks(art, id, raw);
     wireAppend(id);
     hydrate(art, 0);

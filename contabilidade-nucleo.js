@@ -516,6 +516,12 @@ var Contab = (() => {
         }
         return igualarColunas({ titulo: "Livro razão", secoes, vazio: !secoes.length });
       }
+      function periodoDaConta(o) {
+        const alvo = new Set(contasEscolhidas(o.plano, [o.conta]));
+        let ult = "";
+        for (const l of o.lancs) if (l.dataRel > ult && l.partidas.some((p) => alvo.has(p.conta))) ult = l.dataRel;
+        return { ini: (ult && ult < o.hoje ? ult : o.hoje).slice(0, 4) + "0101", fim: ult > o.hoje ? ult : o.hoje };
+      }
       function relBalancete(o) {
         const cols = ["Reduzido", "Código", "Conta", "Saldo ant.", "Débito", "Crédito", "Saldo atual"];
         const s = new Map(o.plano.contas.map((c) => [c.codigo, { ant: 0, d: 0, c: 0, mov: false }])), t = { ant: 0, d: 0, c: 0 };
@@ -566,7 +572,7 @@ var Contab = (() => {
         }
         return s.join("\n");
       }
-      module.exports = { largurasDoTexto, fixarColunas, SIMBOLO, semSimbolo, linkConta, partesHistorico, textoHistorico, semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, idAntigo, numeroDe, fmtNumero, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
+      module.exports = { periodoDaConta, largurasDoTexto, fixarColunas, SIMBOLO, semSimbolo, linkConta, partesHistorico, textoHistorico, semAcento, chave, lerValor, fmtValor, fmtSaldo, lerData, fmtData, isoData, paiDe, nivelDe, erroCodigo, erroNome, compararCodigos, Plano, lerDiario, idATrocar, idAntigo, numeroDe, fmtNumero, limpar, escreverLancamento, somar, analisar, inserirNaSecao, trocarLancamento, moverLancamento, comporHistorico, nomesContas, ordenar, relDiario, relRazao, relBalancete, relatorioMarkdown };
     }
   });
   return require_nucleo();
