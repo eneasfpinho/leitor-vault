@@ -1,4 +1,4 @@
-/* Contabilidade pessoal, somente leitura.
+/* Contabilidade pessoal, somente leitura. A única coisa que se grava aqui é o período padrão dos relatórios.
    Os lançamentos são feitos no Obsidian; o plugin Contabilidade pessoal grava em .leitor-indice/contabilidade.json
    o plano de contas, os lançamentos já conferidos e as pendências. Aqui esses dados só são lidos, e os relatórios
    são calculados com o mesmo código do plugin (contabilidade-nucleo.js). */
@@ -24,7 +24,30 @@ function ctbProteger(id, novo, antigo) {
   if (marca(novo) !== marca(antigo)) throw new Error('Os lançamentos contábeis do diário só podem ser alterados no Obsidian. Nada foi gravado.');
 }
 
+/* Período padrão: pode ser definido no Obsidian ou aqui, e vale a definição mais recente. A daqui vai para um arquivo próprio,
+   que o plugin lê; os lançamentos e o plano de contas não são tocados. */
+const CTB_PER = '.leitor-indice/contabilidade-periodo.json';
+const ctbPerOk = p => p && p.t > 0 && Contab.lerData(p.ini || '') && Contab.lerData(p.fim || '') && p.ini <= p.fim;
 async function ctbCarregar() {
+  const d = await ctbLer(), cands = [{ ...(d.padrao || {}), t: d.padraoEm || 0, doObsidian: true }, LS.get('ctbPer', null)], id = IX.byPath.get(norm(CTB_PER));
+  if (id) { try { cands.push(JSON.parse(await readNote(id))); } catch (e) { if (e instanceof Redirecting) throw e; } }
+  const v = cands.filter(p => p && (p.doObsidian || ctbPerOk(p))).sort((a, b) => b.t - a.t)[0];
+  d.cfg.periodo = v.ini && v.fim ? { ini: v.ini, fim: v.fim } : null; d.cfg.periodoEm = v.t;
+  return d;
+}
+async function ctbDefinirPeriodo(d, ini, fim) {
+  if (!ini || !fim) throw new Error('Informe as duas datas.');
+  if (ini > fim) throw new Error('A data inicial é posterior à final.');
+  if (!canWrite()) throw new Error('Para definir o período, ative a edição de notas em Configurações.');
+  if (!navigator.onLine) throw new Error('Sem internet não é possível definir o período padrão.');
+  const p = { ini, fim, t: Math.max(Date.now(), (d.cfg.periodoEm || 0) + 1) }, txt = JSON.stringify(p), pasta = (IX.items.get(IX.byPath.get(norm(CTB_ARQ))) || {}).p;
+  if (!pasta) throw new Error('A pasta de dados do Leitor não foi encontrada.');
+  const r = await gw('/me/drive/items/' + encodeURIComponent(pasta) + ':/' + CTB_PER.split('/').pop() + ':/content', txt, { 'Content-Type': 'application/json' });
+  if (r && r.id) idb.set('note:' + r.id, txt).catch(() => { });
+  LS.set('ctbPer', p); d.cfg.periodo = { ini, fim }; d.cfg.periodoEm = p.t; CTB.pad = { ini, fim };
+}
+
+async function ctbLer() {
   const acha = () => IX.byPath.get(norm(CTB_ARQ));
   let id = acha();
   if (navigator.onLine) { try { await ixSync(); } catch (e) { if (e instanceof Redirecting) throw e; } id = acha() || id; }
@@ -37,7 +60,7 @@ async function ctbCarregar() {
   const lancs = d.lancs.map(([diaNota, ordem, lid, historico, data, filial, ps]) => ({ diaNota, ordem, id: lid, historico, data, filial, partidas: ps.map(([dc, nome, valor]) => ({ dc, conta: plano.ref.get(Contab.chave(nome)), valor })) }));
   if (lancs.some(l => l.partidas.some(p => !p.conta))) throw new Error('O arquivo da contabilidade está incompleto. Abra o Obsidian no computador e tente de novo.');
   LS.set('ctbCfg', d.cfg);
-  CTB.d = { plano, lancs, filiais: d.filiais, pendencias: d.pendencias, cfg: d.cfg }; CTB.t = j.t; CTB.sig = sig;
+  CTB.d = { plano, lancs, filiais: d.filiais, pendencias: d.pendencias, cfg: d.cfg, padrao: d.cfg.periodo, padraoEm: d.cfg.periodoEm }; CTB.t = j.t; CTB.sig = sig;
   return CTB.d;
 }
 
@@ -111,14 +134,17 @@ function ctbRelatorios(el, d) {
       ${r.tipo === 'balancete' ? `<label>Até o nível<select id="cr-nivel">${op(0, 'Todos', r.nivel)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => op(n, n, r.nivel)).join('')}</select></label>` : ''}
       ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.ref, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
       </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(d.plano.rotulo(d.plano.ref.get(Contab.chave(n))))} ×</button>`).join(' ')}</p>` : ''}
-      ${d.cfg.periodo ? `<p class="muted" id="cr-pad">Período padrão: ${Contab.fmtData(d.cfg.periodo.ini)} a ${Contab.fmtData(d.cfg.periodo.fim)}. <a href="#" ${r.ini === d.cfg.periodo.ini && r.fim === d.cfg.periodo.fim ? 'hidden' : ''}>Voltar ao padrão</a></p>` : ''}
+      <p class="muted" id="cr-pad">${d.cfg.periodo ? `Período padrão: ${Contab.fmtData(d.cfg.periodo.ini)} a ${Contab.fmtData(d.cfg.periodo.fim)}.` : 'Nenhum período padrão definido.'}</p>
+      <p id="cr-padb"><button class="btn sec ctb-chip" id="cr-def">Definir este período como padrão</button> <button class="btn sec ctb-chip" id="cr-vol">Voltar ao padrão</button></p>
       ${r.tipo !== 'diario' ? `<p><label><input type="checkbox" id="cr-zero" ${r.ocultarZeradas ? 'checked' : ''}> Ocultar contas sem saldo e sem movimento</label></p>` : ''}
       ${r.tipo === 'razao' ? `<p><label><input type="checkbox" id="cr-red" ${r.contraReduzido ?? d.cfg.contraReduzido ? 'checked' : ''}> Contrapartida só com o código reduzido</label></p>` : ''}
       <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida" class="ctb-mono"></div>`;
     const liga = (id, fn) => { const x = el.querySelector(id); if (x) x.onchange = () => fn(x); };
     liga('#cr-tipo', x => { r.tipo = x.value; pinta(); });
-    const volta = el.querySelector('#cr-pad a'), mostra = () => { if (volta) volta.hidden = r.ini === d.cfg.periodo.ini && r.fim === d.cfg.periodo.fim; };
-    if (volta) volta.onclick = ev => { ev.preventDefault(); r.ini = d.cfg.periodo.ini; r.fim = d.cfg.periodo.fim; pinta(); };
+    const mostra = () => { const p = d.cfg.periodo; el.querySelector('#cr-padb').hidden = !!p && r.ini === p.ini && r.fim === p.fim; el.querySelector('#cr-vol').hidden = !p; };
+    mostra();
+    el.querySelector('#cr-def').onclick = async ev => { const b = ev.target; b.disabled = true; try { await ctbDefinirPeriodo(d, r.ini, r.fim); toast('Período padrão definido.'); pinta(); } catch (e) { b.disabled = false; if (!(e instanceof Redirecting)) alert(e.message || e); } };
+    el.querySelector('#cr-vol').onclick = () => { r.ini = d.cfg.periodo.ini; r.fim = d.cfg.periodo.fim; pinta(); };
     liga('#cr-ini', x => { r.ini = Contab.lerData(x.value); mostra(); }); liga('#cr-fim', x => { r.fim = Contab.lerData(x.value); mostra(); });
     liga('#cr-filial', x => { r.filial = x.value; }); liga('#cr-nivel', x => { r.nivel = +x.value; }); liga('#cr-zero', x => { r.ocultarZeradas = x.checked; }); liga('#cr-red', x => { r.contraReduzido = x.checked; });
     liga('#cr-conta', x => { if (x.value && !r.contas.includes(x.value)) r.contas.push(x.value); pinta(); });
