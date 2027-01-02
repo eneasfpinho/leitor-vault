@@ -66,7 +66,11 @@ async function viewContabilidade() {
   let d;
   try { d = await ctbCarregar(); } catch (e) { if (!(e instanceof Redirecting)) { status(''); showError(e); } return; }
   if (!/^#\/contabilidade/.test(location.hash)) return;
-  if (!CTB.r) { const h = ctbHoje(); CTB.r = { tipo: 'balancete', ini: h.slice(0, 6) + '01', fim: h, contas: [], filial: '', nivel: 0, ocultarZeradas: true, contraReduzido: null }; }
+  const h = ctbHoje(), pad = d.cfg.periodo || { ini: h.slice(0, 6) + '01', fim: h };
+  /* período padrão definido no Obsidian; se ele mudar, acompanha quem ainda estava no anterior */
+  if (CTB.r && CTB.pad && CTB.r.ini === CTB.pad.ini && CTB.r.fim === CTB.pad.fim) { CTB.r.ini = pad.ini; CTB.r.fim = pad.fim; }
+  CTB.pad = pad;
+  if (!CTB.r) { CTB.r = { tipo: 'balancete', ini: pad.ini, fim: pad.fim, contas: [], filial: '', nivel: 0, ocultarZeradas: true, contraReduzido: null }; }
   const abas = [['relatorios', 'Relatórios'], ['plano', 'Plano de contas'], ['pendencias', 'Pendências' + (d.pendencias.length ? ` (${d.pendencias.length})` : '')]];
   view().innerHTML = `<div class="ctb"><div class="ctb-abas">${abas.map(([k, t]) => `<button class="btn ${CTB.aba === k ? '' : 'sec'}" data-aba="${k}">${esc(t)}</button>`).join('')}</div><div id="ctbcorpo"></div>
     <p class="muted">Somente leitura. ${d.plano.contas.length} contas e ${d.lancs.length} lançamentos, gravados pelo computador em ${new Date(CTB.t).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}.</p></div>`;
@@ -107,12 +111,15 @@ function ctbRelatorios(el, d) {
       ${r.tipo === 'balancete' ? `<label>Até o nível<select id="cr-nivel">${op(0, 'Todos', r.nivel)}${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => op(n, n, r.nivel)).join('')}</select></label>` : ''}
       ${r.tipo === 'razao' ? `<label>Contas ou grupos<select id="cr-conta"><option value="">${r.contas.length ? 'Acrescentar…' : 'Todas (toque para escolher)'}</option>${d.plano.contas.map(c => op(c.ref, c.codigo + ' ' + c.nome + ' (' + c.reduzido + ')', null)).join('')}</select></label>` : ''}
       </div>${r.tipo === 'razao' && r.contas.length ? `<p>${r.contas.map(n => `<button class="btn sec ctb-chip" data-x="${esc(n)}">${esc(d.plano.rotulo(d.plano.ref.get(Contab.chave(n))))} ×</button>`).join(' ')}</p>` : ''}
+      ${d.cfg.periodo ? `<p class="muted" id="cr-pad">Período padrão: ${Contab.fmtData(d.cfg.periodo.ini)} a ${Contab.fmtData(d.cfg.periodo.fim)}. <a href="#" ${r.ini === d.cfg.periodo.ini && r.fim === d.cfg.periodo.fim ? 'hidden' : ''}>Voltar ao padrão</a></p>` : ''}
       ${r.tipo !== 'diario' ? `<p><label><input type="checkbox" id="cr-zero" ${r.ocultarZeradas ? 'checked' : ''}> Ocultar contas sem saldo e sem movimento</label></p>` : ''}
       ${r.tipo === 'razao' ? `<p><label><input type="checkbox" id="cr-red" ${r.contraReduzido ?? d.cfg.contraReduzido ? 'checked' : ''}> Contrapartida só com o código reduzido</label></p>` : ''}
       <p><button class="btn" id="cr-gerar">Gerar</button></p><div id="cr-saida" class="ctb-mono"></div>`;
     const liga = (id, fn) => { const x = el.querySelector(id); if (x) x.onchange = () => fn(x); };
     liga('#cr-tipo', x => { r.tipo = x.value; pinta(); });
-    liga('#cr-ini', x => { r.ini = Contab.lerData(x.value); }); liga('#cr-fim', x => { r.fim = Contab.lerData(x.value); });
+    const volta = el.querySelector('#cr-pad a'), mostra = () => { if (volta) volta.hidden = r.ini === d.cfg.periodo.ini && r.fim === d.cfg.periodo.fim; };
+    if (volta) volta.onclick = ev => { ev.preventDefault(); r.ini = d.cfg.periodo.ini; r.fim = d.cfg.periodo.fim; pinta(); };
+    liga('#cr-ini', x => { r.ini = Contab.lerData(x.value); mostra(); }); liga('#cr-fim', x => { r.fim = Contab.lerData(x.value); mostra(); });
     liga('#cr-filial', x => { r.filial = x.value; }); liga('#cr-nivel', x => { r.nivel = +x.value; }); liga('#cr-zero', x => { r.ocultarZeradas = x.checked; }); liga('#cr-red', x => { r.contraReduzido = x.checked; });
     liga('#cr-conta', x => { if (x.value && !r.contas.includes(x.value)) r.contas.push(x.value); pinta(); });
     el.querySelectorAll('[data-x]').forEach(b => { b.onclick = () => { r.contas = r.contas.filter(n => n !== b.dataset.x); pinta(); }; });
@@ -126,7 +133,7 @@ function ctbRelatorios(el, d) {
 async function ctbRazaoDaNota(el, id, per) {
   let d; try { d = await ctbCarregar(); } catch (e) { if (e instanceof Redirecting) return; el.innerHTML = `<div class="err">${esc(e.message || e)}</div>`; return; }
   const c = d.plano.contas.find(x => norm(x.caminho) === norm(pathOf(id))); if (!c || !el.isConnected) return;
-  const r = { tipo: 'razao', contas: [c.ref], filial: '', ocultarZeradas: true, contraReduzido: CTB.r ? CTB.r.contraReduzido : null, ...(per || Contab.periodoDaConta({ plano: d.plano, lancs: Contab.ordenar(d.lancs, d.cfg.dataRelatorio), conta: c, hoje: ctbHoje() })) };
+  const r = { tipo: 'razao', contas: [c.ref], filial: '', ocultarZeradas: true, contraReduzido: CTB.r ? CTB.r.contraReduzido : null, ...(per || d.cfg.periodo || Contab.periodoDaConta({ plano: d.plano, lancs: Contab.ordenar(d.lancs, d.cfg.dataRelatorio), conta: c, hoje: ctbHoje() })) };
   el.innerHTML = `<div class="ctb"><div class="ctb-form"><label>De<input type="date" id="cz-ini" value="${Contab.isoData(r.ini)}"></label><label>Até<input type="date" id="cz-fim" value="${Contab.isoData(r.fim)}"></label></div><div id="cz-saida" class="ctb-mono"></div></div>`;
   const s = el.querySelector('#cz-saida'), gera = () => ctbGerar(s, d, r);
   for (const k of ['ini', 'fim']) el.querySelector('#cz-' + k).onchange = ev => { r[k] = Contab.lerData(ev.target.value); gera(); };
