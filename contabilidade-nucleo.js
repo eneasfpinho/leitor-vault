@@ -560,13 +560,16 @@ var Contab = (() => {
         };
         const s = [], tabs = r.secoes.map((sec) => [sec.cols.slice(), ...sec.linhas.map((l) => l.cel.map((c) => cel(c, l.total || l.grupo || l.sub)))]);
         const maior = Math.max(0, ...r.secoes.flatMap((sec, k) => tabs[k].flatMap((l) => l.filter((_, i) => sec.num[i]).map((x) => x.length))));
+        let larguraTab = 3;
         for (const [k, sec] of r.secoes.entries()) {
+          if (k) s.push("-".repeat(larguraTab), "");
           if (sec.acima && sec.acima.length) s.push(sec.acima.map((c) => `**[[${c.link}|${c.t}]]**`).join("  \n"), "");
           if (sec.titulo) s.push(`## [[${sec.titulo.link}|${sec.titulo.t}]]`, "");
           const num2 = sec.num, tab = tabs[k];
           const iguais = tabs.filter((_, j) => cabecalho(r.secoes[j].cols) === cabecalho(sec.cols));
           const larg = sec.cols.map((_, i) => num2[i] ? maior : Math.max(4, ...iguais.flatMap((t) => t.map((l) => l[i].length))));
           const linha = (l) => "| " + l.map((x, i) => num2[i] ? x.padStart(larg[i]) : x.padEnd(larg[i])).join(" | ") + " |";
+          larguraTab = linha(tab[0]).length;
           s.push(linha(tab[0]), "| " + larg.map((n, i) => num2[i] ? "-".repeat(n - 1) + ":" : "-".repeat(n)).join(" | ") + " |", ...tab.slice(1).map(linha));
           s.push("");
         }

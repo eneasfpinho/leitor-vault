@@ -202,3 +202,6 @@ body.vw-on{overflow:hidden}
 /* colunas de mesma largura em todas as tabelas do relatório (as contas do livro razão) */
 .ctb-mono table.ctb-fixa{--ctb-margem:5px;table-layout:fixed;width:100%;min-width:var(--ctb-minimo)}
 .ctb-mono table.ctb-fixa th,.ctb-mono table.ctb-fixa td{min-width:0;max-width:none;padding-left:5px;padding-right:5px;overflow-wrap:break-word;vertical-align:top}
+/* linha de "-" entre as contas do livro razão */
+.ctb-mono hr{display:block;width:100%;height:1.4em;margin:16px 0 0;border:0;overflow:hidden;white-space:nowrap;font-size:13px;line-height:1.4;color:var(--fg)}
+.ctb-mono hr::before{content:"------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------"}
